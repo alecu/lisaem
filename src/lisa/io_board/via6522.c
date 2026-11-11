@@ -1401,7 +1401,7 @@ void lisa_wb_Oxdc00_cops_via1(uint32 addr, uint8 xvalue)
         if (xvalue && xvalue != via[1].via[DDRB]) // only try the write if the mask has changed
         {
             via[1].via[DDRB] = xvalue;                     // do not optimize this out!
-            via1_orb(via[1].via[ORBB] & via[1].via[DDRB]); // output the data that was masked off
+            via1_orb(via[1].via[ORB] & via[1].via[DDRB]); // output the data that was masked off (VIA1 keeps it in ORB, see IRB1)
             return;
         }
         else
@@ -1774,7 +1774,10 @@ uint8 lisa_rb_Oxdc00_cops_via1(uint32 addr)
         via[1].via[IRBB] = via1_irb(0); // read full byte into shadow
 
         // now =        input shadow       input enabled bits       |  output shadow       output enabled bits
-        via[1].via[IRB] = (via[1].via[IRBB] & (0xff ^ via[1].via[DDRB])) | (via[1].via[ORBB] & via[1].via[DDRB]);
+        // The output bits read back as written (a 6522 returns ORB for an output pin). VIA1's writes land in ORB:
+        // the ORBB shadow is only kept for VIA2, so it was always 0 here, and a program that reads port B, masks its
+        // own bits and writes it back (Alisando, for the volume) wrote a 0 to PB0, the COPS reset, on every write.
+        via[1].via[IRB] = (via[1].via[IRBB] & (0xff ^ via[1].via[DDRB])) | (via[1].via[ORB] & via[1].via[DDRB]);
         via[1].last_port = port;
 
         return via[1].via[IRB];
