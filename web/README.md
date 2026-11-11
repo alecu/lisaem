@@ -261,11 +261,10 @@ delay. A press is only sent to the guest once its pointer has arrived, and is he
 browser click) works. Without that the core fires the press mid-path, or the OS misses a zero-length one. The guest OS is detected automatically to find where it keeps the pointer (Office System,
 Monitor, MacWorks, Xenix, UniPlus, Lisa Test).
 
-The page's mouse is absolute: it moves the guest's pointer to where yours is, which suits an OS that tracks its own pointer. A
-program that reads the COPS mouse itself (The Sentinel) gets nothing from that, and a demo that never asked for mouse data
-(Alisando) is disturbed by it, so the core holds moves back while no known OS is running. For such a game, tick **Capture
-mouse** in Controls: a click then locks the pointer and the page sends relative motion (`mouseDelta`) and the COPS button
-(`key(0x06)`), as a real mouse would. Esc lets go.
+The page's mouse is absolute: it moves the guest's pointer to where yours is, which suits an OS that tracks its own pointer (and
+any program that keeps the ROM's pointer globals up to date, as The Sentinel does). **Capture mouse** in Controls is the relative
+alternative, for a game that reads the COPS mouse itself: a click locks the pointer and the page sends relative motion
+(`mouseDelta`) and the COPS button (`key(0x06)`), as a real mouse would. Esc lets go.
 
 `runUntilPC` is a debugger-style breakpoint for test tooling. It steps one instruction at a time, so it
 cannot miss a short range, and it only advances the machine. Interrupts are then taken at instruction
