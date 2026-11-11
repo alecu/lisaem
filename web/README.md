@@ -235,6 +235,8 @@ lisa.serialAttach('a');                            // before boot
 lisa.serialWrite('a', 'text'); lisa.serialRead('a');   // queued behind the chip's 2-byte FIFO (64 KB each way)
 lisa.serialBacklog('a');                           // bytes sent but not yet received by the guest
 lisa.registers(); lisa.readMemory(addr, len, ctx); lisa.pointer();
+lisa.runUntilPC(start, end, { srMask, srValue, timeoutMs });   // 1 reached, 0 timed out, -1 machine stopped
+lisa.mouseDelta(dx, dy);                           // relative COPS counts (-127..127), for pointer-lock front ends
 lisa.sound; lisa.contrast; lisa.messages(); lisa.consoleRead();
 ```
 
@@ -259,12 +261,17 @@ delay. A press is only sent to the guest once its pointer has arrived, and is he
 browser click) works. Without that the core fires the press mid-path, or the OS misses a zero-length one. The guest OS is detected automatically to find where it keeps the pointer (Office System,
 Monitor, MacWorks, Xenix, UniPlus, Lisa Test).
 
+`runUntilPC` is a debugger-style breakpoint for test tooling. It steps one instruction at a time, so it
+cannot miss a short range, and it only advances the machine. Interrupts are then taken at instruction
+boundaries rather than at the end of the 1000-cycle slice that `run()` uses, so a run that goes through
+a breakpoint is not cycle-identical to one that does not. Do not use it in a front end.
+
 ### Peripherals
 
 | Peripheral | Direction | API |
 |---|---|---|
 | Keyboard (COPS) | in | `type`, `key`, `tap` |
-| Mouse (COPS) | in | `mouseMove/Down/Up`, `mouseTo`, `click`, `doubleClick` |
+| Mouse (COPS) | in | `mouseMove/Down/Up`, `mouseTo`, `click`, `doubleClick`, `mouseDelta` |
 | Floppy, ProFile | in | `insertFloppy`, `mountProfile` |
 | Boot ROM | in | `loadROM`, `powerOn` |
 | Serial A/B (Z8530) | in & out | `serialAttach`, `serialWrite`, `serialRead` |

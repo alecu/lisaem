@@ -443,6 +443,7 @@ LISA_API int lisa_boot_romless(int from_profile)
  * ------------------------------------------------------------------------------------ */
 
 static int run_slice = 1000; /* CPU cycles per host step; see lisa_set_slice() for why this is small */
+static int step_exact = 0;   /* set by lisa_run_until_pc(): end each execute at the call's target, not the slice's */
 static void mouse_pump(void);
 static void rom_autoboot_pump(void);
 static void serial_pump(void);
@@ -491,10 +492,9 @@ LISA_API int lisa_run(int cycles)
       slice_end = cpu68k_clocks + run_slice;
     }
 
-    /* Always run to the end of the slice, never to the end of the call: where run() calls begin and end
-       must not change what the guest sees (the demos' loaders are timing sensitive). A call may therefore
-       overshoot by up to a slice; the overshoot is carried over (see `ideal`). */
     want = (int32)(slice_end - cpu68k_clocks);
+    if (step_exact && target < slice_end) /* only lisa_run_until_pc(): look at the PC after every instruction; */
+      want = (int32)(target - cpu68k_clocks); /* the pumps above still run on the slice cadence */
     reg68k_external_execute(want);
 
     if (pc24 & 1)
@@ -720,6 +720,25 @@ LISA_API void lisa_mouse(int x, int y, int button)
  *  API: output peripherals / observation                                                *
  * ------------------------------------------------------------------------------------ */
 
+/* Relative host motion, for games and pointer-lock front ends. Discard any
+   outstanding absolute movement target, then queue a normal COPS packet. */
+LISA_API int lisa_mouse_delta(int dx, int dy)
+{
+  if (dx < -127 || dx > 127 || dy < -127 || dy > 127 ||
+      !cops_mouse || copsqueuelen > MAXCOPSQUEUE - 4)
+    return 0;
+  mousequeuelen = 0;
+  mouse_pending_x = mouse_pending_y = 0;
+  mouse_pending = 0;
+  if (dx || dy)
+  {
+    send_cops_keycode(0);
+    send_cops_keycode((uint8_t)dx);
+    send_cops_keycode((uint8_t)dy);
+  }
+  return 1;
+}
+
 LISA_API int lisa_screen_width(void) { return lisa_vid_size_x; }
 LISA_API int lisa_screen_height(void) { return lisa_vid_size_y; }
 
@@ -752,6 +771,34 @@ LISA_API int lisa_read_memory(int ctx, uint32_t addr, uint8_t *dst, int len)
   for (i = 0; i < len; i++)
     dst[i] = (uint8_t)lisa_ram_safe_getbyte(ctx, addr + i);
   return len;
+}
+
+/* Debugger-style execution breakpoint. Only advances the emulated machine. Returns 1 when the PC is in
+   [start, end] and (SR & sr_mask) == sr_value, 0 when `cycles` ran out first, -1 if the machine stopped.
+   It steps one instruction at a time so a short range is not stepped over; the timers, keyboard, mouse
+   and the rest still advance on the same slice cadence as in lisa_run(). */
+LISA_API int lisa_run_until_pc(uint32_t start, uint32_t end, uint32_t sr_mask,
+                               uint32_t sr_value, int cycles)
+{
+  XTIMER deadline = cpu68k_clocks + cycles;
+  int result = 0;
+  step_exact = 1;
+  do
+  {
+    if (pc24 >= start && pc24 <= end &&
+        (reg68k_sr.sr_int & sr_mask) == sr_value)
+    {
+      result = 1;
+      break;
+    }
+    if (lisa_run(1))
+    {
+      result = -1;
+      break;
+    }
+  } while (cpu68k_clocks < deadline);
+  step_exact = 0;
+  return result;
 }
 
 /* out[0..7]=D0-D7, out[8..15]=A0-A7, out[16]=PC, out[17]=SR, out[18]=MMU context. */

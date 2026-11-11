@@ -46,5 +46,7 @@
  "_lisa_audio_trace",
  "_lisa_audio_trace_take",
  "_lisa_set_slice",
+ "_lisa_mouse_delta",
+ "_lisa_run_until_pc",
  "_lisa_audio_speaker"
 ]

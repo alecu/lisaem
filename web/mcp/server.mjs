@@ -187,6 +187,14 @@ tool('lisa_run', 'Advance the Lisa by an exact amount of emulated time (it runs 
     return report(a, notes);
   });
 
+tool('lisa_run_until_pc', 'Run until the CPU reaches a logical PC range, optionally matching SR bits. Does not write guest memory.',
+  { start: { type: ['number','string'] }, end: { type: ['number','string'] }, sr_mask: { type: 'number' }, sr_value: { type: 'number' }, timeout_ms: { type: 'number', minimum: 1, maximum: 60000 }, ...SHOT }, ['start'], async (a) => {
+    need();
+    const reached = lisa.runUntilPC(Number(a.start), Number(a.end ?? a.start), { timeoutMs: num(a.timeout_ms, 10000), srMask: num(a.sr_mask, 0), srValue: num(a.sr_value, 0) });
+    if (reached !== 1) throw new Error('PC breakpoint was not reached: ' + reached);
+    return report(a, ['PC breakpoint reached']);
+  });
+
 tool('lisa_screenshot',
   'See the Lisa\'s screen (720x364, black and white). By default it is shown with corrected proportions; use scale 2 to make small text legible.',
   {
@@ -213,9 +221,13 @@ tool('lisa_type', 'Type text on the Lisa keyboard. A newline is Return. Time adv
 const KEYNAMES = Object.keys(KEY).filter((k) => !/^\d$/.test(k));
 tool('lisa_key',
   'Press keys together, hold them, then release (a chord such as ["COMMAND","S"], or a single key). Names: ' + KEYNAMES.join(', ') + ', and the digits 0-9. COMMAND is the Apple key.',
-  { keys: { type: 'array', minItems: 1, items: { type: 'string' } }, hold_ms: { type: 'number', minimum: 0, maximum: 60000, description: 'default 120' }, ...SHOT }, ['keys'], async (a) => {
+  { keys: { type: 'array', minItems: 1, items: { type: 'string' } }, hold_ms: { type: 'number', minimum: 0, maximum: 60000, description: 'default 120' }, action: { type: 'string', enum: ['press', 'down', 'up'] }, run_ms: { type: 'number', minimum: 0, maximum: 60000 }, ...SHOT }, ['keys'], async (a) => {
     need();
     const codes = a.keys.map((k) => { const c = KEY[String(k).toUpperCase()]; if (c === undefined) throw new Error(`unknown key "${k}"`); return c; });
+    if (a.action === 'down' || a.action === 'up') {
+      for (const c of a.action === 'up' ? [...codes].reverse() : codes) lisa.key(c, a.action === 'down');
+      return report(a, runChecked(num(a.run_ms, 0)));
+    }
     for (const c of codes) lisa.key(c, true);
     const notes = runChecked(num(a.hold_ms, 120));
     for (const c of [...codes].reverse()) lisa.key(c, false);
@@ -232,12 +244,19 @@ tool('lisa_click', 'Click (or double-click) at a point on the screen, in Lisa pi
   });
 
 tool('lisa_mouse', 'Move the pointer, or press / release the button at a point (for drags and menus).',
-  { x: { type: 'number', minimum: 0, maximum: 719 }, y: { type: 'number', minimum: 0, maximum: 430 }, action: { type: 'string', enum: ['move', 'down', 'up'] }, ...SHOT }, ['x', 'y', 'action'], async (a) => {
+  { x: { type: 'number', minimum: 0, maximum: 719 }, y: { type: 'number', minimum: 0, maximum: 430 }, action: { type: 'string', enum: ['move', 'down', 'up'] }, wait: { type: 'boolean' }, run_ms: { type: 'number', minimum: 0, maximum: 60000 }, ...SHOT }, ['x', 'y', 'action'], async (a) => {
     need();
-    if (a.action === 'move') lisa.mouseTo(a.x, a.y);
-    else if (a.action === 'down') { lisa.mouseTo(a.x, a.y); lisa.mouseDown(a.x, a.y); }
+    if (a.action === 'move') { if (a.wait === false) lisa.mouseMove(a.x, a.y); else lisa.mouseTo(a.x, a.y); }
+    else if (a.action === 'down') { if (a.wait !== false) lisa.mouseTo(a.x, a.y); lisa.mouseDown(a.x, a.y); }
     else lisa.mouseUp(a.x, a.y);
-    return report(a, [...runChecked(a.action === 'up' ? 400 : 250), `mouse ${a.action} at ${a.x},${a.y}`]);
+    return report(a, [...runChecked(num(a.run_ms, a.action === 'up' ? 400 : 250)), `mouse ${a.action} at ${a.x},${a.y}`]);
+  });
+
+tool('lisa_mouse_delta', 'Move the mouse by relative COPS counts, without absolute-pointer interpolation.',
+  { dx: { type: 'integer', minimum: -127, maximum: 127 }, dy: { type: 'integer', minimum: -127, maximum: 127 }, run_ms: { type: 'number', minimum: 0, maximum: 60000 }, ...SHOT }, ['dx', 'dy'], async (a) => {
+    need();
+    if (!lisa.mouseDelta(a.dx, a.dy)) throw new Error('mouse not enabled or COPS input queue full');
+    return report(a, runChecked(num(a.run_ms, 20)));
   });
 
 tool('lisa_drag', 'Press at one point, drag to another, release.',
