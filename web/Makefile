@@ -17,7 +17,7 @@ export EM_CACHE ?= $(abspath $(BUILD)/emcache)
 
 CC_NATIVE ?= cc
 
-INC := -I$(BUILD)/geninc \
+INC := -I$(abspath $(BUILD)/include) -I$(BUILD)/geninc \
        -I$(SRC)/lib/libGenerator/include -I$(SRC)/include -I$(SRC) \
        -I$(SRC)/lib/libdc42/include -I$(SRC)/lib/libdc42/src/include \
        -I$(SRC)/lisa/keyboard/include -I$(SRC)/lib/musashi
@@ -54,10 +54,11 @@ $(DIST)/lisa-core.mjs: $(OBJS) exports.json | $(DIST)
 	@echo "  LINK $@"
 	@emcc $(LDFLAGS) -Wl,--error-limit=0 $(OBJS) -o $@
 
-$(DIST) $(OBJ) $(GEN) $(BUILD)/geninc:
+$(DIST) $(OBJ) $(GEN) $(BUILD)/geninc $(BUILD)/include:
 	mkdir -p $@
 
 # Every object depends on the generated headers existing.
+$(OBJS): $(GEN)/.generated
 $(OBJS): | $(OBJ) $(BUILD)/geninc/built_by.h
 
 # vpath-style compile rules for each source directory
@@ -91,18 +92,22 @@ $(BUILD)/geninc/built_by.h: | $(BUILD)/geninc
 	printf '#ifndef __BUILTBY_H__\n#define __BUILTBY_H__\n#define BUILTBY "emscripten web build"\n#define VERSION "web"\n#define LICENSE "GPLv3"\n#endif\n' > $@
 
 # ---- native generator step: def68k + gen68k emit cpu68k-0..f.c from def68k.def ----
-GINC := -I$(BUILD)/geninc -I$(SRC)/lib/libGenerator/include -I$(SRC)/include -I$(SRC) \
+GINC := -I$(abspath $(BUILD)/include) -I$(abspath $(BUILD)/geninc) -I$(SRC)/lib/libGenerator/include -I$(SRC)/include -I$(SRC) \
         -I$(SRC)/lib/libdc42/include
 GENSRC := $(SRC)/lib/libGenerator/cpu68k
 
-$(GEN)/.generated: $(GENSRC)/def68k.def $(GENSRC)/gen68k.c $(GENSRC)/def68k.c $(GENSRC)/tab68k.c | $(GEN) $(BUILD)/geninc/built_by.h
+$(GEN)/.generated: $(GENSRC)/def68k.def $(GENSRC)/gen68k.c $(GENSRC)/def68k.c $(GENSRC)/tab68k.c | $(GEN) $(BUILD)/geninc/built_by.h $(BUILD)/include
 	cp -R $(GENSRC)/. $(GEN)/
 	cd $(GEN) && $(CC_NATIVE) -w $(GINC) -c tab68k.c -o tab68k.o \
 	  && $(CC_NATIVE) -w $(GINC) -c def68k.c -o def68k.o \
-	  && $(CC_NATIVE) -o def68k tab68k.o def68k.o \
-	  && ./def68k >/dev/null 2>&1; true
+	  && $(CC_NATIVE) -o def68k tab68k.o def68k.o
+	if command -v codesign >/dev/null; then codesign --force --sign - $(GEN)/def68k; fi
+	cd $(GEN) && ./def68k >/dev/null
+	cp $(BUILD)/include/def68k-*.h $(GEN)/
 	cd $(GEN) && $(CC_NATIVE) -w $(GINC) -c gen68k.c -o gen68k.o \
-	  && $(CC_NATIVE) -o gen68k tab68k.o gen68k.o && ./gen68k >/dev/null
+	  && $(CC_NATIVE) -o gen68k tab68k.o gen68k.o
+	if command -v codesign >/dev/null; then codesign --force --sign - $(GEN)/gen68k; fi
+	cd $(GEN) && ./gen68k >/dev/null
 	touch $@
 
 $(GEN_SRCS): $(GEN)/.generated ;
