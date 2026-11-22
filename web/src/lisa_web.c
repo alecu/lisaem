@@ -114,7 +114,12 @@ void ImageWriterLoop(int iw, uint8 c) { (void)iw; (void)c; }
 /* UI-only notifications. */
 void eject_floppy_animation(void) {}
 void LisaScreenRefresh(void) { videoramdirty = 32768; }
-void contrastchange(void) {}
+
+/* The core calls this whenever the guest loads the contrast latch. The latch starts at $ff
+   (display off); the boot ROM loads $80 within a second of power-on, but the ROM-less loader
+   never loads it, so a front end that dims the picture needs to know whether it was set. */
+static int contrast_latched = 0;
+void contrastchange(void) { contrast_latched = 1; }
 
 /* The Lisa's speaker: a square wave whose half-period is set by VIA1 timer 2.  The host
    just records the current state so a front end can play it (Web Audio, etc.). */
@@ -1083,6 +1088,9 @@ LISA_API int lisa_sound(void) { return host_sound_hz; }
 
 /* Screen contrast latch (0 = full brightness .. 0xff = off). */
 LISA_API int lisa_contrast(void) { return contrast; }
+
+/* 1 once the guest has loaded the contrast latch since power-on (see contrastchange). */
+LISA_API int lisa_contrast_latched(void) { return contrast_latched; }
 
 /* Which OS the core thinks is running (see glue.c): 0 unknown, 1 ROM/boot, 2 Lisa Office
    System, etc. -- the values of the *_RUNNING constants in vars.h. */

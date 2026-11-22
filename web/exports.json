@@ -22,6 +22,7 @@
  "_lisa_is_powered_off",
  "_lisa_sound",
  "_lisa_contrast",
+ "_lisa_contrast_latched",
  "_lisa_serial_attach",
  "_lisa_serial_write",
  "_lisa_serial_read",

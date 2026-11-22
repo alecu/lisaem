@@ -174,6 +174,11 @@ machine (one slot).
   (ROM / hard disk / floppy, by name and size) and power on.
 - **Boot ROM**, **Display**, **Keyboard**, **Log** and **Scripting** are collapsible cards; which are open
   is remembered.
+- **Contrast** (in *Display*, on by default): the picture dims and fades as the guest sets the Lisa's contrast
+  latch, at full brightness for `$80` and below (the boot ROM's `$80`, the Office System's `$58`) down to off at
+  `$ff`, the way software fades the screen out and back in. Until the guest first sets the latch, which the
+  ROM-less loader never does, the picture stays at full brightness. Off keeps it at full brightness. Scripts
+  read the same value as `lisa.brightness`; screenshots are the raw framebuffer, undimmed.
 
 ## MCP server (for AI agents)
 
