@@ -29,6 +29,11 @@ slot, or the Hard disk slot if it is big enough to be a ProFile), and a *Use ROM
 if the folder holds boot ROM files (`.bin`/`.rom`/`.lo`/`.hi`; a pair is told apart by `.lo`/`.hi` or the
 341-0175/0176 part numbers). The server only listens on loopback.
 
+A link can open one of those disks and power on: `?disk=<file name>`, or any part of the name, which takes the
+last match by name (numbers compared as numbers), so `?disk=sentinel` still works after a newer build replaces
+the disk. It waits for the boot ROM download, if there is one. Disks bundled by `build-pages.mjs --media-dir`
+open the same way; nothing outside the media folder can be opened.
+
 Headless:
 
 ```sh

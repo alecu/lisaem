@@ -71,7 +71,7 @@ createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     let path = decodeURIComponent(url.pathname);
-    if (path === '/') { res.writeHead(302, { Location: '/site/' }); return res.end(); }
+    if (path === '/') { res.writeHead(302, { Location: '/site/' + url.search }); return res.end(); }   // keep ?disk=…
 
     if (path === '/rom/index.json') {
       return send(res, 200, JSON.stringify({ default: romCatalog.default, source: romSource, fetchAllowed: romFetchAllowed, roms: romCatalog.roms }), types['.json']);

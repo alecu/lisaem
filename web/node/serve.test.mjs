@@ -95,6 +95,17 @@ test('dotfiles and the cache directory are not served by the static file server'
   } finally { s.close(); }
 });
 
+test('the root redirects to the page and keeps the query (a ?disk= link)', async () => {
+  const s = await start();
+  try {
+    for (const [from, to] of [['/', '/site/'], ['/?disk=sentinel', '/site/?disk=sentinel']]) {
+      const r = await fetch(s.base + from, { redirect: 'manual' });
+      assert.equal(r.status, 302, from);
+      assert.equal(r.headers.get('location'), to, from);
+    }
+  } finally { s.close(); }
+});
+
 test('a file that does not match its pinned hash is refused and not cached', async () => {
   const bad = Buffer.alloc(8192, 0x99);
   const up = await mock({ 'TEST-LO.BIN': bad });
