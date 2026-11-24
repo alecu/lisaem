@@ -25,7 +25,7 @@ const opt = (n) => { const i = argv.indexOf('--' + n); return i < 0 ? undefined 
 const out = resolve(argv[0] ?? '');
 if (!argv[0] || argv[0].startsWith('--')) { console.error('usage: node build-pages.mjs <out-dir>'); process.exit(2); }
 
-const site = ['index.html', 'app.js', 'display.js', 'store.js', 'audio-worklet.js', 'style.css',
+const site = ['index.html', 'app.js', 'display.js', 'store.js', 'keypads.js', 'audio-worklet.js', 'style.css',
   'icon.svg', 'icon-512.png', 'apple-touch-icon.png', 'manifest.webmanifest'];
 const rewrite = (text, pairs) => pairs.reduce((t, [a, b]) => { if (!t.includes(a)) throw new Error(`expected ${a}`); return t.replaceAll(a, b); }, text);
 
