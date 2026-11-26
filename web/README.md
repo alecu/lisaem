@@ -83,14 +83,14 @@ the two 8 KB EPROM dumps: `lo` holds the odd-addressed bytes, `hi` the even ones
 the image must start `00 00 04 80` (otherwise it is rejected rather than run). A 3A ROM switches the
 display to the XL screen, 608×431 (MacWorks only). CLI: `--rom file` or `--rom name.lo,name.hi`.
 
-In the browser UI, choose the ROM in the *Boot ROM* card, or drop it on the screen. It is remembered in this browser's local
+In the browser UI, choose the ROM under *Settings → Boot ROM*, or drop it on the screen. It is remembered in this browser's local
 storage only (never uploaded) and can be forgotten with one click.
 
 ### Downloading a boot ROM (default: Rev H)
 
 When `serve.mjs` is the server and no ROM is loaded, the page downloads **Rev H (2.H)** by itself on first
 load (switch this off with *Download the default ROM automatically*; *Forget ROM* also turns it off). The
-*Boot ROM* card has a picker and a *Download* button for the other revisions. The files come from
+*Settings → Boot ROM* group has a picker and a *Download* button for the other revisions. The files come from
 `https://bitsavers.trailing-edge.com/bits/Apple/Lisa/firmware/` (change it with `--rom-source <url>`).
 
 Why the server does it: bitsavers sends no CORS headers, so a browser page cannot fetch those files itself.
@@ -130,7 +130,7 @@ Not tried: ROM revisions other than 2.H, and the 3A/XL ROM (tested only with a s
 
 ## Phones and tablets, and static hosting
 
-The page works on phones and tablets. The finger works like a laptop trackpad with tap-to-click, with the pointer under the finger: touching and moving (or holding still) only moves the pointer, a quick tap clicks, two quick taps double-click, and a tap followed by a touch that moves or stays down drags (icons, windows, menus). A lone tap waits about 0.3 s for a possible second one; a key template can say its program never drags (`touch: { drag: false }`, as The Sentinel's does), and then a tap clicks at once. Each press waits for the Lisa's pointer to arrive, since the COPS only gives the guest relative motion. There is also a bar of Lisa keys (Apple, Option and Shift are sticky; Clear, Return, Enter, Tab, Backspace, arrows) plus a Keyboard button that raises the phone's own keyboard. A program can have a key template instead (`site/keypads.js`, chosen by the floppy's name or from the Keys menu): its own keys, large, beside the screen on a phone held sideways and under it when upright, with an arrow pad and a 0-9 page. Each template key stays down while the finger does, and for at least 60 ms, so a game that reads the keyboard once a frame still sees a quick tap; a key can ask for a long press (The Sentinel's Hyperspace). In landscape the screen takes the whole height. "Add to Home Screen" gives a full-screen app. On iOS, sound plays even with the ringer switch off.
+The page works on phones and tablets. The finger works like a laptop trackpad with tap-to-click, with the pointer under the finger: touching and moving (or holding still) only moves the pointer, a quick tap clicks, two quick taps double-click, and a tap followed by a touch that moves or stays down drags (icons, windows, menus). A lone tap waits about 0.3 s for a possible second one; a key template can say its program never drags (`touch: { drag: false }`, as The Sentinel's does), and then a tap clicks at once. Each press waits for the Lisa's pointer to arrive, since the COPS only gives the guest relative motion. There is also a bar of Lisa keys (Apple, Option and Shift are sticky; Clear, Return, Enter, Tab, Backspace, arrows) plus a Keyboard button that raises the phone's own keyboard. A program can have a key template instead (`site/keypads.js`, chosen by the floppy's name or from Settings → Mouse and keyboard → Key layout): its own keys, large, beside the screen on a phone held sideways and under it when upright, with an arrow pad and a 0-9 page. Each template key stays down while the finger does, and for at least 60 ms, so a game that reads the keyboard once a frame still sees a quick tap; a key can ask for a long press (The Sentinel's Hyperspace). In landscape the screen takes the whole height. "Add to Home Screen" gives a full-screen app. On iOS, sound plays even with the ringer switch off.
 
 `node build-pages.mjs <dir>` writes the UI as a plain static site (relative URLs only, so any sub-path works, no ROMs or disks included) for GitHub Pages or any static host. There the ROM download and media-folder features, which need `serve.mjs`, are hidden; you choose your own disk and ROM files, which stay in the browser.
 
@@ -165,21 +165,26 @@ lisa.flushDisks();
 
 In the browser UI, changes are saved to IndexedDB (every 15 s, when the tab is hidden, and on close) and
 used instead of the original the next time you load the same disk (matched by name and size). The
-*Changes the Lisa makes to disks* section (in the *Disks* card) has *Download*, a *Keep them in this browser*
-switch, and *Revert disks* (two clicks). *Save state* / *Load state* (in the *Power* card) store the whole
-machine (one slot).
+*Tools* section has disk downloads, a *Keep disk changes in this browser* switch, and *Revert disks*
+(two clicks). *Save state* / *Resume saved state* (under *Session*) store the whole machine (one slot).
 
 ### The controls panel
 
-- **Power**: one *Power on* button (it becomes *Restart* once a machine exists) and a *Boot from* selector
-  (floppy, hard disk, or the ROM's startup menu). The same with or without a boot ROM; a line of text says
-  what pressing it will do. Pause, screenshot, save/load state, speed and sound are here too.
-- **Disks**: a *Floppy* slot and a *Hard disk* slot, each with Choose and Eject. Loading a disk only fills
-  its slot; it never starts the machine. Drop files on a slot to load it, or on the screen to sort them
-  (ROM / hard disk / floppy, by name and size) and power on.
-- **Boot ROM**, **Display**, **Keyboard**, **Log** and **Scripting** are collapsible cards; which are open
-  is remembered.
-- **Contrast** (in *Display*, on by default): the picture dims and fades as the guest sets the Lisa's contrast
+- **Essentials**: *Power on* (or *Restart*), Pause and Sound stay visible above the disks.
+- **Disks**: the *Available images* picker stays visible for bundled or media-folder images, with an
+  empty message when none are supplied. Insert fills the appropriate *Floppy* or *Hard disk* slot;
+  each slot also has *Open file…* and Eject. A *Boot from* selector appears when there are multiple
+  destinations. Loading a disk never starts the machine. Drop files on a slot to load it, or on the
+  screen to sort them (ROM / hard disk / floppy, by name and size) and power on.
+- **Session**: save the machine, resume the saved state, or take a screenshot.
+- **Settings**: display preset and speed, with collapsible *Display adjustments*, *Boot ROM*, and
+  *Mouse and keyboard* groups. On-screen keys can be shown or hidden here; they start enabled on
+  touch devices. Soft CRT is the default, with curvature 0.02. Named presets use the current preset
+  values on reload; custom settings and the independent Edge choice are preserved.
+- **Tools**: disk downloads and persistence, reverting disk changes, and pasting text. Diagnostics
+  and scripting help are nested groups. Session, Settings, Tools and their advanced groups start
+  collapsed; which are open is remembered.
+- **Follow the Lisa's screen brightness** (in *Display adjustments*, on by default): the picture dims and fades as the guest sets the Lisa's contrast
   latch, at full brightness for `$80` and below (the boot ROM's `$80`, the Office System's `$58`) down to off at
   `$ff`, the way software fades the screen out and back in. Until the guest first sets the latch, which the
   ROM-less loader never does, the picture stays at full brightness. Off keeps it at full brightness. Scripts
