@@ -32,6 +32,15 @@
 // this also includes libdc42.h
 #include <vars.h>
 
+#ifdef PROFILE_MAGIC_HOOKS
+// Implemented by the host layer (the web build's ProfilePlus mock: web/src/lisa_profileplus.c).
+// Blocks >= $F00000 that the hook claims never reach the disk image. buf is the 532 bytes in
+// bus order; the hooks return 1 when they handled the block.
+extern int profile_magic_read(ProFileType *P, uint32 block, uint8 retry, uint8 spare, uint8 *buf);
+extern int profile_magic_write(ProFileType *P, uint32 block, uint8 retry, uint8 spare, uint8 *buf);
+extern void profile_magic_spare_table(ProFileType *P, uint8 *table);
+#endif
+
 #define PROFILE_WAIT_EXEC_CYCLE 3 // #of ProFile Loops to wait after got 55 before we return results to Lisa
 
 #define PRO_STATUS_CLEAR     \
@@ -412,8 +421,22 @@ void do_profile_read(ProFileType *P, uint32 block)
     if (block == 0x00ffffff)
     {
         get_profile_spare_table(P);
+#ifdef PROFILE_MAGIC_HOOKS
+        profile_magic_spare_table(P, &P->DataBlock[4]);
+#endif
         return;
     } // return Profile spare table
+
+#ifdef PROFILE_MAGIC_HOOKS
+    // "Magic blocks" (Cameo/Aphid protocol and extensions): the 532 bytes go out in bus order.
+    // DataBlock[8] and [9] still hold the command's retry count and sparing threshold.
+    if (block >= 0x00f00000 && profile_magic_read(P, block, P->DataBlock[8], P->DataBlock[9], &P->DataBlock[4]))
+    {
+        P->indexread = 0; // reset index pointers to status
+        P->indexwrite = 4;
+        return;
+    }
+#endif
 
     if (P->DC42.numblocks == 0 && P->DC42.sectorsize)
         P->DC42.numblocks = (P->DC42.datasizetotal / P->DC42.sectorsize);
@@ -531,6 +554,17 @@ void do_profile_write(ProFileType *P, uint32 block)
 
         return;
     }
+
+#ifdef PROFILE_MAGIC_HOOKS
+    // "Magic blocks": the 532 bytes the Lisa sent, in bus order, start at DataBlock[10].
+    if (block >= 0x00f00000 && profile_magic_write(P, block, P->DataBlock[8], P->DataBlock[9], &P->DataBlock[10]))
+    {
+        P->Command = -2;  // is now idle
+        P->indexread = 0; // reset index pointers to status
+        P->indexwrite = 4;
+        return;
+    }
+#endif
 
     if (P->DC42.fd < 2 && !P->DC42.fh)
     {

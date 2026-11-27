@@ -188,6 +188,8 @@ export class Lisa {
     this._n = 0;
     this._opts = null;   // creation options, for rebuilding the machine from a snapshot
     this._setup = [];    // ordered media/ROM setup calls, replayed when restoring into a fresh machine
+    /** The ProfilePlus mock ESProFile (development builds only, `make PROFILEPLUS=...`), else null. */
+    this.pp = typeof core._lisa_pp_post === 'function' ? new ProfilePlus(core) : null;
   }
 
   // ---- media -------------------------------------------------------------------------
@@ -631,6 +633,102 @@ export class Lisa {
       else { still = 0; last = s; }
     }
     throw new Error(`waitForStable: still changing after ${timeout} ms of Lisa time`);
+  }
+}
+
+// ---- ProfilePlus mock ESProFile (development builds) -------------------------------------
+//
+// The device side of the ProfilePlus protocol (ProfilePlus/docs/PROTOCOL.md) sits behind the
+// built-in parallel port's ProFile. Messages posted here wait in the device's queue until the
+// Lisa-side driver polls for them; what the driver sends back shows up in info(), screen()
+// and logs().
+
+export const PP = {
+  BLK_CAPS: 0xfffef0, BLK_MAILBOX: 0xfffef1, BLK_SCREEN: 0xfffef2,
+  POINTER_ABS: 0x01, POINTER_REL: 0x02, BUTTON: 0x03, KEY: 0x04, ENTER: 0x05, LEAVE: 0x06,
+  SCREEN_REQ: 0x07, POLL_RATE: 0x08,
+  SCREEN_STOP: 0, SCREEN_ONCE: 1, SCREEN_CHANGES: 2,
+};
+
+const PP_STATS = ['capsReads', 'mailboxReads', 'mailboxResends', 'resyncs', 'framesRx', 'framesDup',
+  'framesBad', 'chunksRx', 'chunksBad', 'screens', 'queueFull'];
+
+export class ProfilePlus {
+  constructor(core) { this.core = core; }
+
+  _u16(p) { const m = this.core.HEAPU8; return (m[p] | (m[p + 1] << 8)); }   // little-endian (WASM)
+  _u32(p) { return this.core.HEAPU32[p >> 2] >>> 0; }
+
+  /** Queue a raw message (type, payload bytes) for the Lisa. Returns false if the queue is full. */
+  post(type, payload = []) {
+    const bytes = Uint8Array.from(payload);
+    const ptr = this.core._malloc(bytes.length || 1);
+    this.core.HEAPU8.set(bytes, ptr);
+    const rc = this.core._lisa_pp_post(type, ptr, bytes.length);
+    this.core._free(ptr);
+    return rc === 0;
+  }
+
+  pointer(x, y) { return this.post(PP.POINTER_ABS, [x >> 8, x & 255, y >> 8, y & 255]); }
+  pointerRel(dx, dy) { return this.post(PP.POINTER_REL, [(dx >> 8) & 255, dx & 255, (dy >> 8) & 255, dy & 255]); }
+  button(down) { return this.post(PP.BUTTON, [down ? 1 : 0]); }
+  /** A Lisa key transition: code is the COPS key number (0..127). */
+  key(code, down) { return this.post(PP.KEY, [code & 127, down ? 1 : 0]); }
+  enter(x, y) { return this.post(PP.ENTER, [x >> 8, x & 255, y >> 8, y & 255]); }
+  leave() { return this.post(PP.LEAVE); }
+  requestScreen(mode = PP.SCREEN_ONCE, maxFps = 0) { return this.post(PP.SCREEN_REQ, [mode, maxFps]); }
+  pollRate(activeMs, idleMs) { return this.post(PP.POLL_RATE, [activeMs >> 8, activeMs & 255, idleMs >> 8, idleMs & 255]); }
+
+  /** Header flags the device reports: active = remote pointer on the Lisa, screen = updates wanted. */
+  setFlags({ active = false, screen = false } = {}) { this.core._lisa_pp_set_flags(active ? 1 : 0, screen ? 1 : 0); }
+  /** Messages waiting for the Lisa. */
+  get queued() { return this.core._lisa_pp_queued(); }
+
+  /** What the Lisa driver reported: its HELLO and its pointer. */
+  info() {
+    const p = this.core._lisa_pp_info();
+    return {
+      helloCount: this._u32(p), drvVer: this._u16(p + 4), osId: this._u16(p + 6),
+      width: this._u16(p + 8), height: this._u16(p + 10), rowbytes: this._u16(p + 12), features: this._u16(p + 14),
+      pointerCount: this._u32(p + 16), x: this._u16(p + 20), y: this._u16(p + 22), buttons: this.core.HEAPU8[p + 24],
+    };
+  }
+
+  /** The last complete screen the driver sent, as a Screen, or null before the first one. */
+  screen() {
+    const p = this.core._lisa_pp_screen();
+    const count = this._u32(p);
+    if (!count) return null;
+    const w = this._u16(p + 4), h = this._u16(p + 6), rb = this._u16(p + 8);
+    const bits = this.core.HEAPU8.slice(p + 16, p + 16 + rb * h);
+    return Object.assign(new Screen(w, h, bits), { frame: this._u16(p + 10), chunks: this._u16(p + 12), count });
+  }
+
+  /** Protocol counters. */
+  stats() {
+    const p = this.core._lisa_pp_stats();
+    return Object.fromEntries(PP_STATS.map((k, i) => [k, this._u32(p + i * 4)]));
+  }
+
+  /** Lines of LOG text from the driver since the last call. */
+  logs() {
+    const max = 8192, ptr = this.core._malloc(max);
+    const n = this.core._lisa_pp_log_read(ptr, max);
+    const text = new TextDecoder('latin1').decode(this.core.HEAPU8.slice(ptr, ptr + n));
+    this.core._free(ptr);
+    return text ? text.replace(/\n$/, '').split('\n') : [];
+  }
+
+  /** Test hook: a magic-block read (write = false) or write as if the Lisa sent it, bypassing the bus.
+   *  Returns the 532 bytes (read) or true, or null if the block isn't a magic block. */
+  block(block, param = 0, data = null) {
+    const ptr = this.core._malloc(532);
+    this.core.HEAPU8.fill(0, ptr, ptr + 532);
+    if (data) this.core.HEAPU8.set(Uint8Array.from(data).subarray(0, 532), ptr);
+    const ok = this.core._lisa_pp_block(data ? 1 : 0, block, param, ptr);
+    const out = this.core.HEAPU8.slice(ptr, ptr + 532);
+    this.core._free(ptr);
+    return ok ? (data ? true : out) : null;
   }
 }
 

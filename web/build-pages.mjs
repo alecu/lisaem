@@ -36,6 +36,8 @@ const rewrite = (text, pairs) => pairs.reduce((t, [a, b]) => { if (!t.includes(a
   const built = [...wasm.matchAll(/(\/[\w.\-\/ ]*?)\/src\/lisa\/cpu_board\/romless\.c/g)].map((m) => m[1]);
   const here = resolve(root, '..');
   if (!built.length || built.some((p) => p !== here)) throw new Error(`dist/lisa-core.wasm was not built from ${here} (built from: ${built.join(', ') || 'unknown'}). Run \`make -B\` in web/.`);
+  // The ProfilePlus mock ESProFile is for development builds only (make PROFILEPLUS=...).
+  if (wasm.includes('LisaEm ProfilePlus mock')) throw new Error('dist/ holds a ProfilePlus development build. Run `make` (without PROFILEPLUS) in web/ before publishing.');
 }
 
 await rm(out, { recursive: true, force: true });
