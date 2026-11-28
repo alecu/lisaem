@@ -6,6 +6,8 @@
 //   LISA_TEST_PROBE    ProfilePlus's bus probe floppy (ProfilePlus/build/probe/probe.dc42)
 //   LISA_TEST_SELECTOR the Cameo/Aphid Selector ProFile image (ESProFile's SDTemplate/rescue/selector.image)
 //   LISA_TEST_PPDISK   ProfilePlus's tool floppy with the driver (ProfilePlus/build/lisa/profileplus.dc42)
+//   LISA_TEST_PPBRIDGE ProfilePlus's host bridge (ProfilePlus/build/bridge/ppbridge); the "serial:" test
+//                      needs no mock, so it runs on a plain build too
 //
 //   LISA_TEST_PROFILE="/path/LOS 3.1.image" LISA_TEST_ROM=/path/rom LISA_TEST_PROBE=/path/probe.dc42 \
 //     node --test node/profileplus.test.mjs
@@ -27,6 +29,9 @@ const selectorPath = process.env.LISA_TEST_SELECTOR;
 const skipSelector = skipBoot || (selectorPath && romPath ? false : 'set LISA_TEST_SELECTOR and LISA_TEST_ROM');
 const ppDiskPath = process.env.LISA_TEST_PPDISK;
 const skipDriver = skipBoot || (ppDiskPath ? false : 'set LISA_TEST_PPDISK');
+const bridgePath = process.env.LISA_TEST_PPBRIDGE;
+const skipSerial = (profilePath ? false : 'set LISA_TEST_PROFILE to an LOS 3.1 ProFile image') ||
+  (ppDiskPath && bridgePath ? false : 'set LISA_TEST_PPDISK and LISA_TEST_PPBRIDGE');
 
 function loadRom() {
   const parts = romPath.split(',');
@@ -307,7 +312,8 @@ test('driver: installed from its floppy under LOS 3.1, it injects pointer, click
   const withKey = (mod, code) => { pp.key(mod, true); step(40); tap(code); pp.key(mod, false); step(40); };
 
   pp.pointer(500, 200);
-  step(300);
+  // Until the driver sees the device's ACTIVE flag it polls every 500 ms, so allow a poll and a bit
+  for (let t = 0; t < 6 && (lisa.pointer().x !== 500 || lisa.pointer().y !== 200); t++) step(100);
   assert.deepEqual(lisa.pointer(), { x: 500, y: 200 }, 'the pointer is where the device put it');
 
   // A drag through the tool's File/Print menu: Set Aside "ProfilePlus"
@@ -546,4 +552,162 @@ test('synergy: a server reaches the Lisa through the relay and the Synergy clien
     await serve.stop();
     await off.stop();
   }
+});
+
+// A Synergy server the test drives: it greets, asks for the screen's info, keeps the connection
+// alive, and sends what the test tells it to.
+function controlledSynergy() {
+  const body = (code, ...fields) => {      // fields: [bytes, value]
+    const b = [...Buffer.from(code, 'latin1')];
+    for (const [n, v] of fields) for (let i = n - 1; i >= 0; i--) b.push((v >>> (8 * i)) & 255);
+    const out = Buffer.alloc(4 + b.length);
+    out.writeUInt32BE(b.length);
+    Buffer.from(b).copy(out, 4);
+    return out;
+  };
+  const got = [];
+  let sock = null, timer = null;
+  const srv = netServer((s) => {
+    sock = s;
+    let buf = Buffer.alloc(0);
+    s.write(Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('Synergy', 'latin1'), Buffer.from([0, 1, 0, 6])]));
+    s.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+        const m = Buffer.from(buf.subarray(4, 4 + buf.readUInt32BE(0)));
+        buf = buf.subarray(4 + m.length);
+        got.push(m);
+        if (m.subarray(0, 7).toString('latin1') === 'Synergy') s.write(body('QINF'));
+      }
+    });
+    s.on('error', () => {});
+    timer = setInterval(() => s.write(body('CALV')), 2000);
+  });
+  return new Promise((res) => srv.listen(0, '127.0.0.1', () => res({
+    port: srv.address().port, got, body,
+    ready: () => got.some((m) => m.subarray(0, 4).toString('latin1') === 'DINF'),
+    send: (...msgs) => sock.write(Buffer.concat(msgs)),
+    close: () => { clearInterval(timer); sock?.destroy(); srv.close(); },
+  })));
+}
+
+test('serial: the driver on Serial B talks to the host bridge, which runs Synergy and the web UI', { skip: skipSerial }, async (t) => {
+  const lisa = await Lisa.create();
+  lisa.serialAttach('b');
+  assert.ok(lisa.mountProfile(readFileSync(profilePath), 'los31.image'));
+  assert.ok(lisa.bootProfile());
+  lisa.run(70000);
+  await lisa.waitForStable({ timeout: 60000 });
+
+  // Open the tool, as in the "driver:" test: it installs the driver at #9 (the parallel port)
+  assert.ok(lisa.insertFloppy(readFileSync(ppDiskPath), 'profileplus.dc42'));
+  lisa.run(15000);
+  lisa.doubleClick(62, 338); lisa.run(15000);
+  lisa.doubleClick(70, 58); lisa.run(15000);
+  lisa.doubleClick(36, 55); lisa.run(15000);
+
+  // Relay the serial line to the bridge, once there is one. The driver busy-waits for each reply
+  // in emulated time, so once a whole request has gone out, the emulator waits (in real time) for
+  // the bridge's answer.
+  let bridge = null, ends = 0, requests = 0, chunk = 0, droppedEnds = 0;
+  const fromBridge = [];
+  const trace = process.env.PP_TRACE ? (dir, b) => console.error(chunk, dir, Buffer.from(b).toString('hex')) : () => {};
+  const relay = async () => {
+    const out = lisa.serialRead('b');
+    chunk++;
+    if (out.length) trace(bridge ? 'L>' : 'L> (dropped)', out);
+    if (!bridge) for (const b of out) if (b === 0xC0) droppedEnds++;    // requests nobody answers
+    if (out.length && bridge) {
+      bridge.stdin.write(Buffer.from(out));
+      for (const b of out) if (b === 0xC0) ends++;
+      if (ends >= 2 && out[out.length - 1] === 0xC0) {
+        ends = 0;
+        requests++;
+        for (let t0 = Date.now(); !fromBridge.length && Date.now() - t0 < 1000;) await new Promise((r) => setTimeout(r, 1));
+        await new Promise((r) => setTimeout(r, 2));
+      }
+    }
+    if (fromBridge.length) { const b = Buffer.concat(fromBridge.splice(0)); trace('B>', b); lisa.serialWrite('b', b); }
+  };
+  const step = async (ms) => { for (let t = 0; t < ms; t += 5) { lisa.run(5); await relay(); } };
+  const status = async () => (await fetch(web + '/status')).json();
+  const menu = async (y) => {     // the tool's File/Print menu, with the host's mouse
+    lisa.mouseTo(100, 7); lisa.mouseDown(100, 7); await step(400);
+    lisa.mouseTo(110, y); await step(400);
+    lisa.mouseUp(110, y); await step(1000);
+  };
+
+  // File/Print > Use Serial B, with nothing on the line yet: the driver must time out and the
+  // Lisa carry on (the tool's status line keeps changing as the driver's poll count grows)
+  await menu(67);
+  const line = () => lisa.screen().bits.slice(90 * 100, 90 * 160);     // the tool's status line (y = 141)
+  const before = Buffer.from(line());
+  await step(5000);
+  assert.ok(!Buffer.from(line()).equals(before), 'the Lisa runs on while the driver gets no answer');
+
+  // The host side: a Synergy server and the bridge, whose serial line is LisaEm's Serial B
+  const server = await controlledSynergy();
+  bridge = spawn(bridgePath, ['--stdio', '--http', '127.0.0.1:0', '--synergy', `127.0.0.1:${server.port}`,
+    '--name', 'lisa-serial'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  bridge.stderr.on('data', (d) => { stderr += d; });
+  const exited = new Promise((r) => bridge.on('exit', (code) => r(code)));
+  for (let t = 0; t < 100 && !/web UI on http:\/\/127\.0\.0\.1:(\d+)\//.test(stderr); t++) await new Promise((r) => setTimeout(r, 50));
+  const web = `http://127.0.0.1:${/web UI on http:\/\/127\.0\.0\.1:(\d+)\//.exec(stderr)[1]}`;
+  bridge.stdout.on('data', (d) => fromBridge.push(d));
+
+  try {
+    // The driver, still probing, finds the bridge
+    let st = await status();
+    for (let t = 0; t < 60 && !st.lisa.hellos; t++) { await step(500); st = await status(); }
+    assert.equal(st.lisa.hellos, 1, 'the driver said HELLO over Serial B');
+    assert.deepEqual([st.lisa.driver, st.lisa.os, st.lisa.width, st.lisa.height], [1, 0x310, 720, 364]);
+    assert.match(await (await fetch(web + '/log')).text(), /ProfilePlus driver 1 on LOS 3\.1 on Serial B/);
+
+    // Set the tool aside so that nothing on the screen changes by itself
+    await menu(37);
+    await step(3000);
+
+    // The Synergy server's pointer enters the Lisa and moves; the driver puts the Lisa's there
+    assert.ok(server.ready(), 'the bridge answered the server\'s screen query');
+    server.send(server.body('CINN', [2, 100], [2, 50], [4, 1], [2, 0]), server.body('DMMV', [2, 360], [2, 180]));
+    for (let t = 0; t < 40 && (lisa.pointer().x !== 360 || lisa.pointer().y !== 180); t++) await step(250);
+    if (lisa.pointer().x !== 360) { const d = await status(); t.diagnostic(JSON.stringify({ synergy: d.synergy, device: d.device, lisa: d.lisa, got: server.got.map((m) => m.subarray(0, 4).toString('latin1')) })); }
+    assert.deepEqual(lisa.pointer(), { x: 360, y: 180 }, 'the pointer is where the Synergy server put it');
+    server.send(server.body('COUT'));
+    await step(1000);
+
+    // A full screen over Serial B, through the bridge's web UI, matches the frame buffer
+    assert.equal((await fetch(web + '/screen?mode=1', { method: 'POST' })).status, 204);
+    st = await status();
+    for (let t = 0; t < 120 && !st.lisa.screens; t++) { await step(500); st = await status(); }
+    assert.equal(st.lisa.screens, 1, 'a screen arrived');
+    const pbm = Buffer.from(await (await fetch(web + '/screen.pbm')).arrayBuffer());
+    const head = 'P4\n720 364\n';
+    assert.equal(pbm.subarray(0, head.length).toString('latin1'), head);
+    assert.ok(pbm.subarray(head.length).equals(Buffer.from(lisa.screen().bits)), 'the screen sent over Serial B matches the frame buffer');
+
+    // The driver's own count. Every error was a timeout, and no reply was damaged. Each probe sent
+    // while no bridge was attached timed out. Once the bridge runs, at most one more: inside the
+    // driver's alarm LOS's MICROTIMER steps back and forth, and a wait can end early; its answer
+    // then arrives late and is skipped by its echo (PROTOCOL.md section 6).
+    await step(1000);
+    const stats = (await (await fetch(web + '/log')).text()).split('\n').find((l) => l.startsWith('screen 1:'));
+    const m = /errors (\d+); timeouts (\d+); bad replies (\d+); late replies (\d+)/.exec(stats || '');
+    assert.ok(m, `stats line: ${stats}`);
+    const [errors, timeouts, bad, late] = m.slice(1).map(Number), dropped = Math.floor(droppedEnds / 2);
+    assert.ok(dropped >= 3, `probes went unanswered before the bridge came (${dropped})`);
+    assert.equal(errors, timeouts, `every error was a timeout (${stats})`);
+    assert.equal(bad, 0, `no damaged replies (${stats})`);
+    assert.ok(timeouts >= dropped && timeouts <= dropped + 1, `${timeouts} timeouts for ${dropped} unanswered probes (${stats})`);
+    assert.ok(late <= timeouts - dropped, `late replies only after an early timeout (${stats})`);
+    st = await status();
+    assert.equal(st.serial.bad_crc + st.serial.bad_frames + st.serial.overflows, 0, 'the bridge saw only good frames');
+    assert.ok(requests > 50, `${requests} requests went over the line`);
+    t.diagnostic(`${requests} requests over Serial B; bridge: ${JSON.stringify(st.serial)}; driver: ${stats}`);
+  } finally {
+    bridge.stdin.end();
+    server.close();
+  }
+  assert.equal(await exited, 0, `the bridge exits cleanly (${stderr.trim().split('\n').pop()})`);
 });
