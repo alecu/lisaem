@@ -128,11 +128,26 @@ export function mountRemotePanel(doc, lisa) {
   const stream = fresh($('remoteStream'), 'change', (e) => remote.setStreaming(e.target.checked));
   stream.checked = false;
 
+  // Synergy: the client runs in the core; serve.mjs --synergy relays it to the server.
+  let synergy = null;
+  fresh($('btnSynergy'), 'click', () => {
+    if (synergy && !synergy.closed) { synergy.close(); return; }
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/synergy`;
+    synergy = lisa.pp.connectSynergy(url, { name: $('synergyName').value.trim() || 'lisa' });
+  });
+
   live2d.fillStyle = '#fff';
   live2d.fillRect(0, 0, SCREEN_W, SCREEN_H);
   return () => {
     const s = remote.poll();
     if (s) live2d.putImageData(new ImageData(s.toRGBA(), s.width, s.height), 0, 0);
     $('remoteStatus').textContent = remote.status();
+    if (synergy) {
+      const st = synergy.state;
+      $('btnSynergy').textContent = st === 'closed' ? 'Connect' : 'Disconnect';
+      $('synergyStatus').textContent = st === 'closed'
+        ? `Not connected${synergy.error ? ` (the server said ${synergy.error})` : ''}.`
+        : st === 'connected' ? `Connected (${synergy.proto} protocol); ${synergy.stats().enters} visits to the Lisa.` : 'Connecting…';
+    }
   };
 }

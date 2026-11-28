@@ -196,6 +196,14 @@
               <label class="inline"><input type="checkbox" id="remoteStream" autocomplete="off"> Stream changes</label>
             </div>
             <p class="note" id="remoteStatus" role="status"></p>
+            <h3 class="tool-heading">Synergy server</h3>
+            <p class="note">Needs <code>serve.mjs --synergy host:port</code> (a Deskflow, Input Leap or Barrier server
+              with TLS off). Add this screen to the server's layout under the name below.</p>
+            <div class="row">
+              <label class="inline">Screen name <input type="text" id="synergyName" value="lisa" size="10" autocomplete="off"></label>
+              <button id="btnSynergy">Connect</button>
+            </div>
+            <p class="note" id="synergyStatus" role="status"></p>
           </div>
         </details>
 
