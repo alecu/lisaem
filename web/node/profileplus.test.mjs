@@ -720,3 +720,29 @@ test('serial: the driver on Serial B talks to the host bridge, which runs Synerg
   }
   assert.equal(await exited, 0, `the bridge exits cleanly (${stderr.trim().split('\n').pop()})`);
 });
+
+test('pages: a ProfilePlus build is published only as a test site, with its own storage', { skip }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const script = fileURLToPath(new URL('../build-pages.mjs', import.meta.url));
+  const dir = mkdtempSync(tmpdir() + '/pp-pages-');
+  try {
+    assert.throws(() => execFileSync(process.execPath, [script, dir + '/plain'], { stdio: 'pipe' }),
+      /ProfilePlus development build/, 'refused without --profileplus');
+    execFileSync(process.execPath, [script, dir + '/pp', '--profileplus'], { stdio: 'pipe' });
+    const read = (f) => readFileSync(`${dir}/pp/${f}`, 'utf8');
+    assert.match(read('remote.js'), /mountRemotePanel/, 'the Remote panel is there');
+    assert.match(read('remote.js'), /from '\.\/js\/lisa\.js'/, 'its import resolves in the flat site');
+    for (const f of ['app.js', 'remote.js'])          // at the site's top: nothing from above it
+      assert.doesNotMatch(read(f), /from '\.\.\//, `${f} imports nothing from above the site`);
+    assert.match(read('js/lisa.js'), /'\.\.\/dist\/lisa-core\.js'/, 'js/lisa.js loads the core from the site');
+    assert.match(read('store.js'), /const DB = 'lisaem-profileplus'/);
+    assert.match(read('app.js'), /'lisaem-profileplus\.' \+ k/);
+    assert.doesNotMatch(read('app.js'), /'lisaem\.' \+ k/, 'no setting is shared with the plain site');
+    assert.match(read('index.html'), /<title>LisaEm Web: ProfilePlus test<\/title>/);
+    assert.match(read('index.html'), /<button id="btnSynergy" disabled>/, 'no relay on a static host');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

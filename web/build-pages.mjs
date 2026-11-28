@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // Builds the web UI as a plain static site, ready to copy onto any static host (GitHub Pages, ...).
 //
-//   node build-pages.mjs <out-dir> [--rom-dir <dir> --rom H] [--media-dir <dir>] [--base <url>]
+//   node build-pages.mjs <out-dir> [--rom-dir <dir> --rom H] [--media-dir <dir>] [--base <url>] [--profileplus]
 //
 // --rom-dir/--rom bundle one boot ROM (the pair listed in site/roms.json, checked against its pinned
 // SHA-256) at rom/, with the catalog the page reads, so the page offers it and loads it by default.
 // --media-dir bundles every disk image in the directory at media/, listed in the page's disk combo.
 // --base is the absolute URL the site is served from (shown as the ROM source).
+// --profileplus publishes a ProfilePlus development build (make PROFILEPLUS=...) as a test site:
+//   it adds the Remote panel (remote.js), keeps its browser storage apart from the plain site's
+//   (they may share an origin), names the page as a test, and turns off the Synergy button, whose
+//   relay only serve.mjs provides. Without the flag a ProfilePlus build is refused.
 //
 // The output is self-contained and uses only relative URLs, so it works from any sub-path
 // (https://host/emu/lisaem/). No ROMs or disk images are included. The dev server's ROM download and
@@ -23,6 +27,7 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const argv = process.argv.slice(2);
 const opt = (n) => { const i = argv.indexOf('--' + n); return i < 0 ? undefined : argv[i + 1]; };
 const out = resolve(argv[0] ?? '');
+const profileplus = argv.includes('--profileplus');
 if (!argv[0] || argv[0].startsWith('--')) { console.error('usage: node build-pages.mjs <out-dir>'); process.exit(2); }
 
 const site = ['index.html', 'app.js', 'display.js', 'store.js', 'keypads.js', 'audio-worklet.js', 'style.css',
@@ -37,16 +42,33 @@ const rewrite = (text, pairs) => pairs.reduce((t, [a, b]) => { if (!t.includes(a
   const here = resolve(root, '..');
   if (!built.length || built.some((p) => p !== here)) throw new Error(`dist/lisa-core.wasm was not built from ${here} (built from: ${built.join(', ') || 'unknown'}). Run \`make -B\` in web/.`);
   // The ProfilePlus mock ESProFile is for development builds only (make PROFILEPLUS=...).
-  if (wasm.includes('LisaEm ProfilePlus mock')) throw new Error('dist/ holds a ProfilePlus development build. Run `make` (without PROFILEPLUS) in web/ before publishing.');
+  const ppCore = wasm.includes('LisaEm ProfilePlus mock');
+  if (ppCore && !profileplus) throw new Error('dist/ holds a ProfilePlus development build. Run `make` (without PROFILEPLUS) in web/ before publishing, or pass --profileplus for a test site.');
+  if (profileplus && !ppCore) throw new Error('--profileplus needs a ProfilePlus build in dist/ (make PROFILEPLUS=<ProfilePlus core>).');
 }
 
 await rm(out, { recursive: true, force: true });
 await mkdir(join(out, 'js'), { recursive: true });
 await mkdir(join(out, 'dist'), { recursive: true });
 
+if (profileplus) site.push('remote.js');
+// A ProfilePlus test site: its own storage names, so it neither restores nor overwrites the plain site's
+// saved disks and settings on the same origin
+const ppRewrites = {
+  'remote.js': [["from '../js/lisa.js'", "from './js/lisa.js'"]],
+  'app.js': [["'lisaem.' + k", "'lisaem-profileplus.' + k"]],
+  'store.js': [["const DB = 'lisaem'", "const DB = 'lisaem-profileplus'"]],
+  'index.html': [
+    ['<title>LisaEm Web</title>', '<title>LisaEm Web: ProfilePlus test</title>'],
+    ['<button id="btnSynergy">Connect</button>', '<button id="btnSynergy" disabled>Connect</button>'],
+    ['Needs <code>serve.mjs --synergy host:port</code>', 'Not on this static site: the relay to a Synergy server needs <code>serve.mjs --synergy host:port</code>, run locally'],
+  ],
+};
 for (const f of site) {
   // the page asks its own server for /media/ and /rom/: relative here, so the site can live at any sub-path
-  if (f === 'app.js') await writeFile(join(out, f), rewrite(await readFile(join(root, 'site', f), 'utf8'), [["'../js/lisa.js'", "'./js/lisa.js'"], ["fetch('/media/", "fetch('media/"], ["fetch('/rom/", "fetch('rom/"]]));
+  const pairs = f === 'app.js' ? [["'../js/lisa.js'", "'./js/lisa.js'"], ["fetch('/media/", "fetch('media/"], ["fetch('/rom/", "fetch('rom/"]] : [];
+  if (profileplus && ppRewrites[f]) pairs.push(...ppRewrites[f]);
+  if (pairs.length) await writeFile(join(out, f), rewrite(await readFile(join(root, 'site', f), 'utf8'), pairs));
   else await copyFile(join(root, 'site', f), join(out, f));
 }
 await writeFile(join(out, 'js/lisa.js'), rewrite(await readFile(join(root, 'js/lisa.js'), 'utf8'), [["'../dist/lisa-core.mjs'", "'../dist/lisa-core.js'"]]));
