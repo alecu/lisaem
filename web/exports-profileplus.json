@@ -6,5 +6,11 @@
  "_lisa_pp_screen",
  "_lisa_pp_stats",
  "_lisa_pp_log_read",
- "_lisa_pp_block"
+ "_lisa_pp_block",
+ "_lisa_pp_sd_root",
+ "_lisa_pp_sd_touch",
+ "_lisa_pp_sd_current",
+ "_lisa_pp_aphid_stats",
+ "_lisa_pp_aphid_listed",
+ "_lisa_pp_drive_powered"
 ]

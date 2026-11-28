@@ -4,16 +4,16 @@
  * Built only when web/Makefile is given PROFILEPLUS=<path to ProfilePlus core/>. It implements the
  * "magic block" hooks that src/storage/profile.c calls when compiled with PROFILE_MAGIC_HOOKS:
  *
- *   - the Cameo/Aphid signature in the spare table (block $FFFFFF, bytes $20-$2F);
- *   - Aphid's $FFFEFD emulator-status block;
  *   - the ProfilePlus blocks ($FFFEF0-$FFFEF2), answered by the portable core (pp_device.c), the
- *     same code the ESP32 firmware runs.
- *
- * Still to come: Aphid's file operations ($FFFEFE), key/value store ($FFFEFF), Selector rescue
- * ($FFFEFC) and IMAGE:/HALT ($FFFFFD).
+ *     same code the ESP32 firmware runs;
+ *   - the Cameo/Aphid set (core/aphid/pp_aphid.c): the spare-table signature, $FFFEFC rescue,
+ *     $FFFEFD status, $FFFEFE file listing and operations, the $FFFEFF key/value store, and
+ *     HALT / IMAGE: on $FFFFFD. Only once an "SD card" is attached (lisa.pp.sdMount, which uses
+ *     /sd): a ProFile mounted the ordinary way stays an ordinary ProFile.
  *
  * The lisa_pp_* exports below are the JavaScript side's view of the device (js/lisa.js, `lisa.pp`).
- * All state is static, so it is part of the WASM heap and of snapshots.
+ * All state is static, so it is part of the WASM heap and of snapshots. Files on the "SD card"
+ * live in Emscripten's file system, which snapshots do not capture.
  */
 
 #include <stdio.h>
@@ -29,6 +29,7 @@
 
 #include <vars.h>
 #include "pp_device.h"
+#include "aphid/pp_aphid.h"
 
 #define PP_BUILTIN_VIA 2      /* the built-in parallel port */
 
@@ -52,6 +53,13 @@ static pp_info info;
 static pp_snap snap;
 static char logbuf[8192];
 static unsigned log_len;
+
+static pp_aphid aphid;
+static int aphid_ready;
+static int aphid_enabled;          /* an SD card is attached: answer as a Cameo/Aphid */
+static uint32_t aphid_listed;      /* bit n: the Lisa read listing entry n (n < 32) */
+
+/* ---- ProfilePlus device ----------------------------------------------------------------------- */
 
 static void on_hello(void *c, const pp_hello *h)
 {
@@ -99,39 +107,58 @@ static void pp_init_once(void)
     pp_ready = 1;
 }
 
-/* Aphid $FFFEFD: emulator status (Cameo/Aphid PROTOCOL.md). */
-static void aphid_status(uint8 *buf)
+/* ---- Cameo/Aphid ------------------------------------------------------------------------------ */
+
+static int aphid_switch(void *c, const char *path)
 {
-    char tmp[64];
-    uint32_t secs = (uint32_t)(cpu68k_clocks / ONE_SECOND);
-    memset(buf, 0, 532);
-    snprintf(tmp, sizeof tmp, "%4u%02u%02u%02u", (unsigned)(secs / 86400 % 10000),
-             (unsigned)(secs / 3600 % 24), (unsigned)(secs / 60 % 60), (unsigned)(secs % 60));
-    memcpy(buf, tmp, 10);
-    snprintf(tmp, sizeof tmp, "%15s", "????????");   /* free space: unknown, as ESProFile reports */
-    memcpy(buf + 10, tmp, 15);
-    memcpy(buf + 25, "0.00", 4);
-    memcpy(buf + 32, "0.00", 4);
-    memcpy(buf + 39, "0.00", 4);
-    memcpy(buf + 46, "1", 1);
-    memcpy(buf + 51, "1", 1);
+    ProFileType *P = via[PP_BUILTIN_VIA].ProFile;
+    (void)c;
+    if (!P) return -1;
+    if (P->DC42.close_image) P->DC42.close_image(&P->DC42);
+    memset(&P->DC42, 0, sizeof P->DC42);
+    return profile_mount((char *)path, P);
 }
+
+static void aphid_halt(void *c)
+{
+    (void)c;
+    profile_power &= ~(1 << (PP_BUILTIN_VIA - 2));   /* the drive stops answering */
+}
+
+static uint32_t aphid_uptime(void *c)
+{
+    (void)c;
+    return (uint32_t)(cpu68k_clocks / ONE_SECOND);
+}
+
+static void aphid_init_once(void)
+{
+    pp_aphid_callbacks cb = { 0, aphid_switch, aphid_halt, aphid_uptime };
+    if (aphid_ready) return;
+    pp_aphid_init(&aphid, "/sd", "profile.image", &cb);
+    aphid_ready = 1;
+}
+
+/* ---- hooks called by src/storage/profile.c ------------------------------------------------ */
 
 static int magic_read(uint32 block, uint16_t param, uint8 *buf)
 {
     pp_init_once();
     if (pp_dev_read(&ppdev, block, param, buf)) return 1;
-    if (block == 0x00fffefd) { aphid_status(buf); return 1; }
-    return 0;
+    if (!aphid_enabled) return 0;
+    aphid_init_once();
+    if (block == PP_APHID_BLK_FILES && param < 32) aphid_listed |= 1u << param;
+    return pp_aphid_read(&aphid, block, param, buf);
 }
 
 static int magic_write(uint32 block, uint16_t param, uint8 *buf)
 {
     pp_init_once();
-    return pp_dev_write(&ppdev, block, param, buf);
+    if (pp_dev_write(&ppdev, block, param, buf)) return 1;
+    if (!aphid_enabled) return 0;
+    aphid_init_once();
+    return pp_aphid_write(&aphid, block, param, buf);
 }
-
-/* ---- hooks called by src/storage/profile.c ------------------------------------------------ */
 
 int profile_magic_read(ProFileType *P, uint32 block, uint8 retry, uint8 spare, uint8 *buf)
 {
@@ -147,8 +174,8 @@ int profile_magic_write(ProFileType *P, uint32 block, uint8 retry, uint8 spare, 
 
 void profile_magic_spare_table(ProFileType *P, uint8 *table)
 {
-    if (!P || P->vianum != PP_BUILTIN_VIA) return;
-    memcpy(table + 0x20, "Cameo/Aphid 0001", 16);   /* "magic block" capability identifier */
+    if (!P || P->vianum != PP_BUILTIN_VIA || !aphid_enabled) return;
+    pp_aphid_spare_signature(table);
 }
 
 /* ---- JavaScript API (js/lisa.js `lisa.pp`) -------------------------------------------------- */
@@ -190,3 +217,21 @@ LISA_API int lisa_pp_block(int write, uint32_t block, int param, uint8_t *buf)
 {
     return write ? magic_write(block, (uint16_t)param, buf) : magic_read(block, (uint16_t)param, buf);
 }
+
+/* Attach an "SD card": `dir`, with `image` (a file in it) the image in use. From now on the
+ * drive answers as a Cameo/Aphid. */
+LISA_API void lisa_pp_sd_root(const char *dir, const char *image)
+{
+    pp_aphid_callbacks cb = { 0, aphid_switch, aphid_halt, aphid_uptime };
+    pp_aphid_init(&aphid, dir, image, &cb);
+    aphid_ready = 1;
+    aphid_enabled = 1;
+    aphid_listed = 0;
+}
+
+/* Files on the "SD card" changed outside the device: give the listing a new nonce. */
+LISA_API void lisa_pp_sd_touch(void) { aphid_init_once(); pp_aphid_touch(&aphid); }
+LISA_API const char *lisa_pp_sd_current(void) { aphid_init_once(); return aphid.current; }
+LISA_API const pp_aphid_stats *lisa_pp_aphid_stats(void) { aphid_init_once(); return &aphid.stats; }
+LISA_API uint32_t lisa_pp_aphid_listed(void) { return aphid_listed; }
+LISA_API int lisa_pp_drive_powered(void) { return (profile_power >> (PP_BUILTIN_VIA - 2)) & 1; }

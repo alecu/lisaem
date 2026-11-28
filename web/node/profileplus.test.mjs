@@ -4,6 +4,7 @@
 //   LISA_TEST_PROFILE  a Lisa Office System 3.1 ProFile image
 //   LISA_TEST_ROM      a boot ROM (16 KB image, or "lo,hi" pair)
 //   LISA_TEST_PROBE    ProfilePlus's bus probe floppy (ProfilePlus/build/probe/probe.dc42)
+//   LISA_TEST_SELECTOR the Cameo/Aphid Selector ProFile image (ESProFile's SDTemplate/rescue/selector.image)
 //
 //   LISA_TEST_PROFILE="/path/LOS 3.1.image" LISA_TEST_ROM=/path/rom LISA_TEST_PROBE=/path/probe.dc42 \
 //     node --test node/profileplus.test.mjs
@@ -18,6 +19,8 @@ const profilePath = process.env.LISA_TEST_PROFILE;
 const skipBoot = skip || (profilePath ? false : 'set LISA_TEST_PROFILE to an LOS 3.1 ProFile image');
 const probePath = process.env.LISA_TEST_PROBE, romPath = process.env.LISA_TEST_ROM;
 const skipProbe = skipBoot || (probePath && romPath ? false : 'set LISA_TEST_PROBE and LISA_TEST_ROM');
+const selectorPath = process.env.LISA_TEST_SELECTOR;
+const skipSelector = skipBoot || (selectorPath && romPath ? false : 'set LISA_TEST_SELECTOR and LISA_TEST_ROM');
 
 function loadRom() {
   const parts = romPath.split(',');
@@ -58,6 +61,9 @@ test('capability block identifies the device', { skip }, async () => {
   assert.equal(ascii(caps, 28, 23), 'LisaEm ProfilePlus mock');
   assert.equal(u16(caps, 18), 516);
   assert.equal(lisa.pp.block(0x001234), null, 'ordinary blocks are not magic');
+  assert.equal(lisa.pp.block(0xfffefd), null, 'no Cameo/Aphid blocks without an SD card');
+  lisa.pp.sdWrite('profile.image', new Uint8Array(5175296));
+  assert.ok(lisa.pp.sdMount('profile.image'));
   const status = lisa.pp.block(0xfffefd);
   assert.match(ascii(status, 0, 10), /^ {3}0000000$/, 'Aphid status: uptime 0 before power-on');
 });
@@ -205,4 +211,54 @@ test('bus: the bare-metal probe talks to the mock over the parallel port', { ski
   assert.equal(sent.chunks, 64);
   assert.ok(real.inkCount() > 1000, 'the probe drew its pattern');
   assert.ok(Buffer.from(sent.bits).equals(Buffer.from(real.bits)), 'the screen sent over the bus matches the frame buffer bit for bit');
+});
+
+// ---- Cameo/Aphid: the real Selector manages the mock's "SD card" ----
+
+test('aphid: the Selector lists the SD card, copies an image and boots the one selected', { skip: skipSelector }, async () => {
+  const lisa = await Lisa.create();
+  const selector = readFileSync(selectorPath), los = readFileSync(profilePath);
+  lisa.pp.sdWrite('profile.image', selector);
+  lisa.pp.sdWrite('LOS31.image', los);
+  lisa.pp.sdWrite('rescue/selector.image', selector);
+  assert.ok(lisa.pp.sdMount('profile.image'));
+  lisa.loadROM(loadRom());
+  lisa.powerOn({ boot: 'profile' });
+  lisa.run(10000);
+
+  // LisaEm's ROM leaves boot device $00 on a Lisa 2, which the Selector only maps to the built-in
+  // port on a 2/10, so it asks which port to use; its scan found the mock there.
+  assert.equal(lisa.pp.aphidStats().kvLoads >= 1, true, 'the Selector loaded its configuration');
+  lisa.type('1');
+  lisa.run(10000);
+  let st = lisa.pp.aphidStats();
+  assert.equal(st.listed & 3, 3, 'the Selector read both catalogue entries');
+  assert.ok(st.statusReads >= 1, 'and the status line');
+
+  // C(opy the highlighted image (LOS31.image, first in the sorted catalogue)
+  lisa.type('c');
+  lisa.run(2000);
+  lisa.type('x\n');
+  lisa.run(8000);
+  st = lisa.pp.aphidStats();
+  assert.ok(st.fileOps >= 1 && st.fileOpsRefused === 0, `copy accepted (${JSON.stringify(st)})`);
+  const copies = lisa.pp.sdList().filter((n) => !['LOS31.image', 'profile.image'].includes(n) && n.endsWith('.image'));
+  assert.equal(copies.length, 1, `one new image: ${lisa.pp.sdList()}`);
+  assert.ok(Buffer.from(lisa.pp.sdRead(copies[0])).equals(los), `${copies[0]} is a copy of LOS31.image`);
+  assert.ok(lisa.pp.aphidStats().listed & 4, 'the refreshed catalogue has the third entry');
+
+  // "Operation succeeded. Press any key to continue." Then B(oot the highlighted image: the
+  // Selector sends IMAGE:LOS31.image and boots from the drive.
+  lisa.type(' ');
+  lisa.run(3000);
+  lisa.type('b');
+  let os = 0;
+  for (let t = 0; t < 90 && os !== 1; t++) { lisa.run(1000); os = lisa._c('running_os', 'number', [], []); }
+  assert.equal(lisa.pp.currentImage, 'LOS31.image');
+  assert.equal(lisa.pp.aphidStats().imageSwitches, 1);
+  assert.ok(lisa.pp.drivePowered);
+  assert.equal(os, 1, 'the Office System is running from the selected image');
+  lisa.run(45000);              // running_os flips early in the boot; the desktop comes ~30 s later
+  const s = await lisa.waitForStable({ timeout: 120000 });
+  assert.ok(s.inkCount() > 5000, 'the desktop is drawn');
 });

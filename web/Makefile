@@ -48,7 +48,7 @@ CORE_SRCS := \
 EXPORTS := exports.json
 ifneq ($(PROFILEPLUS),)
 CFLAGS_WASM += -DPROFILE_MAGIC_HOOKS -I$(PPDIR)
-CORE_SRCS += src/lisa_profileplus.c $(PPDIR)/pp_device.c
+CORE_SRCS += src/lisa_profileplus.c $(PPDIR)/pp_device.c $(PPDIR)/aphid/pp_aphid.c
 EXPORTS := $(BUILD)/exports.json
 endif
 
@@ -116,6 +116,10 @@ ifneq ($(PROFILEPLUS),)
 $(OBJ)/%.o: $(PPDIR)/%.c $(wildcard $(PPDIR)/*.h)
 	@echo "  CC   $(notdir $<) (ProfilePlus core)"
 	@emcc $(CFLAGS_WASM) -c $< -o $@
+$(OBJ)/%.o: $(PPDIR)/aphid/%.c $(wildcard $(PPDIR)/aphid/*.h)
+	@echo "  CC   $(notdir $<) (ProfilePlus core)"
+	@emcc $(CFLAGS_WASM) -c $< -o $@
+$(OBJ)/lisa_profileplus.o: $(wildcard $(PPDIR)/*.h $(PPDIR)/aphid/*.h)
 endif
 
 # The upstream build writes src/include/built_by.h; we keep a stub out of the source tree.

@@ -189,7 +189,7 @@ export class Lisa {
     this._opts = null;   // creation options, for rebuilding the machine from a snapshot
     this._setup = [];    // ordered media/ROM setup calls, replayed when restoring into a fresh machine
     /** The ProfilePlus mock ESProFile (development builds only, `make PROFILEPLUS=...`), else null. */
-    this.pp = typeof core._lisa_pp_post === 'function' ? new ProfilePlus(core) : null;
+    this.pp = typeof core._lisa_pp_post === 'function' ? new ProfilePlus(core, this) : null;
   }
 
   // ---- media -------------------------------------------------------------------------
@@ -652,9 +652,54 @@ export const PP = {
 
 const PP_STATS = ['capsReads', 'mailboxReads', 'mailboxResends', 'resyncs', 'framesRx', 'framesDup',
   'framesBad', 'chunksRx', 'chunksBad', 'screens', 'queueFull'];
+const PP_APHID_STATS = ['statusReads', 'fileReads', 'fileOps', 'fileOpsRefused', 'kvReads', 'kvWrites',
+  'kvLoads', 'rescueReads', 'imageSwitches', 'halts'];
+const PP_SD = '/sd';
 
 export class ProfilePlus {
-  constructor(core) { this.core = core; }
+  constructor(core, lisa) { this.core = core; this.lisa = lisa; }
+
+  // ---- the "SD card": a directory in the emulator's file system, served Cameo/Aphid style ----
+
+  /** Put a file on the SD card ("name" or "rescue/name"). The device sees a new listing. */
+  sdWrite(name, bytes) {
+    const path = `${PP_SD}/${name}`;
+    this.core.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+    this.core.FS.writeFile(path, new Uint8Array(bytes));
+    this.core._lisa_pp_sd_touch();
+  }
+  /** A file's bytes (as the Lisa left them), or null. */
+  sdRead(name) {
+    try { return this.core.FS.readFile(`${PP_SD}/${name}`); } catch { return null; }
+  }
+  /** Names of the files on the SD card (not directories). */
+  sdList() {
+    try {
+      return this.core.FS.readdir(PP_SD).filter((n) => n !== '.' && n !== '..' &&
+        this.core.FS.isFile(this.core.FS.stat(`${PP_SD}/${n}`).mode)).sort();
+    } catch { return []; }
+  }
+  /** Attach SD card image `name` as the ProFile, with the SD card as the Aphid file store. */
+  sdMount(name = 'profile.image') {
+    const path = `${PP_SD}/${name}`;
+    const ok = this.lisa._c('mount_profile', 'number', ['string'], [path]) === 0;
+    if (ok) {
+      this.core.ccall('lisa_pp_sd_root', null, ['string', 'string'], [PP_SD, name]);
+      this.lisa._setup.push({ op: 'profile', path });
+      this.lisa._profilePath = path;
+    }
+    return ok;
+  }
+  /** The image the device is serving (it changes when the Lisa sends IMAGE: or a rescue). */
+  get currentImage() { return this.core.UTF8ToString(this.core._lisa_pp_sd_current()); }
+  /** False after the Lisa sent HALT. */
+  get drivePowered() { return this.core._lisa_pp_drive_powered() === 1; }
+  /** Aphid counters, and which listing entries (0..31) the Lisa has read. */
+  aphidStats() {
+    const p = this.core._lisa_pp_aphid_stats();
+    return Object.assign(Object.fromEntries(PP_APHID_STATS.map((k, i) => [k, this._u32(p + i * 4)])),
+      { listed: this.core._lisa_pp_aphid_listed() >>> 0 });
+  }
 
   _u16(p) { const m = this.core.HEAPU8; return (m[p] | (m[p + 1] << 8)); }   // little-endian (WASM)
   _u32(p) { return this.core.HEAPU32[p >> 2] >>> 0; }
