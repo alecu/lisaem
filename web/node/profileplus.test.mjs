@@ -5,13 +5,14 @@
 //   LISA_TEST_ROM      a boot ROM (16 KB image, or "lo,hi" pair)
 //   LISA_TEST_PROBE    ProfilePlus's bus probe floppy (ProfilePlus/build/probe/probe.dc42)
 //   LISA_TEST_SELECTOR the Cameo/Aphid Selector ProFile image (ESProFile's SDTemplate/rescue/selector.image)
+//   LISA_TEST_PPDISK   ProfilePlus's tool floppy with the driver (ProfilePlus/build/lisa/profileplus.dc42)
 //
 //   LISA_TEST_PROFILE="/path/LOS 3.1.image" LISA_TEST_ROM=/path/rom LISA_TEST_PROBE=/path/probe.dc42 \
 //     node --test node/profileplus.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Lisa, PP } from '../js/lisa.js';
+import { Lisa, PP, KEY } from '../js/lisa.js';
 
 const probe = await Lisa.create();
 const skip = probe.pp ? false : 'plain build (make PROFILEPLUS=... to include the mock)';
@@ -21,6 +22,8 @@ const probePath = process.env.LISA_TEST_PROBE, romPath = process.env.LISA_TEST_R
 const skipProbe = skipBoot || (probePath && romPath ? false : 'set LISA_TEST_PROBE and LISA_TEST_ROM');
 const selectorPath = process.env.LISA_TEST_SELECTOR;
 const skipSelector = skipBoot || (selectorPath && romPath ? false : 'set LISA_TEST_SELECTOR and LISA_TEST_ROM');
+const ppDiskPath = process.env.LISA_TEST_PPDISK;
+const skipDriver = skipBoot || (ppDiskPath ? false : 'set LISA_TEST_PPDISK');
 
 function loadRom() {
   const parts = romPath.split(',');
@@ -261,4 +264,94 @@ test('aphid: the Selector lists the SD card, copies an image and boots the one s
   lisa.run(45000);              // running_os flips early in the boot; the desktop comes ~30 s later
   const s = await lisa.waitForStable({ timeout: 120000 });
   assert.ok(s.inkCount() > 5000, 'the desktop is drawn');
+});
+
+// ---- the LOS 3.1 driver: installed from a floppy, it injects input and sends screens ----
+
+function inkIn(screen, x0, y0, x1, y1) {
+  let n = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) n += screen.pixel(x, y);
+  return n;
+}
+
+test('driver: installed from its floppy under LOS 3.1, it injects pointer, clicks and keys and sends screens', { skip: skipDriver }, async () => {
+  const lisa = await Lisa.create();
+  const pp = lisa.pp;
+  assert.ok(lisa.mountProfile(readFileSync(profilePath), 'los31.image'));
+  assert.ok(lisa.bootProfile());
+  lisa.run(70000);
+  await lisa.waitForStable({ timeout: 60000 });
+
+  // Install: open the floppy, tear off a ProfilePlus document, open it (host clicks set the scene).
+  assert.ok(lisa.insertFloppy(readFileSync(ppDiskPath), 'profileplus.dc42'));
+  lisa.run(15000);
+  lisa.doubleClick(62, 338); lisa.run(15000);
+  lisa.doubleClick(70, 58); lisa.run(15000);
+  lisa.doubleClick(36, 55);
+  for (let t = 0; t < 60 && !pp.info().helloCount; t++) lisa.run(1000);
+  const info = pp.info();
+  assert.equal(info.helloCount, 1, 'the driver opened a session and said HELLO');
+  assert.deepEqual([info.drvVer, info.osId, info.width, info.height, info.rowbytes], [1, 0x310, 720, 364, 90]);
+  assert.deepEqual(pp.logs(), ['ProfilePlus driver 1 on LOS 3.1 at #9']);
+  lisa.run(5000);
+
+  // From here on, every input goes through the device and the driver.
+  pp.setFlags({ active: true });
+  const step = (ms = 150) => lisa.run(ms);
+  const click = (x, y) => { pp.pointer(x, y); step(200); pp.button(true); step(100); pp.button(false); step(150); };
+  const dclick = (x, y) => { pp.pointer(x, y); step(200); pp.button(true); step(100); pp.button(false); step(100); pp.button(true); step(100); pp.button(false); step(200); };
+  const tap = (code) => { pp.key(code, true); step(60); pp.key(code, false); step(60); };
+  const withKey = (mod, code) => { pp.key(mod, true); step(40); tap(code); pp.key(mod, false); step(40); };
+
+  pp.pointer(500, 200);
+  step(300);
+  assert.deepEqual(lisa.pointer(), { x: 500, y: 200 }, 'the pointer is where the device put it');
+
+  // A drag through the tool's File/Print menu: Set Aside "ProfilePlus"
+  let before = lisa.screen();
+  pp.pointer(100, 7); step(); pp.button(true); step(400);
+  pp.pointer(110, 38); step(400);
+  pp.button(false); step(8000);
+  assert.ok(lisa.screen().diff(before) > 0.05, 'the tool was set aside');
+
+  // Bring the ProFile window forward, tear off a LisaWrite document and open it. LisaWrite loads
+  // from the ProFile while the driver keeps polling: the driver has to share the port.
+  click(665, 150); step(6000);
+  dclick(437, 160); step(20000);
+  before = lisa.screen();
+  dclick(400, 148);
+  let semaphoreBusy = 0;
+  for (let t = 0; t < 600; t++) { step(100); if (lisa.readMemory(0xcc0014, 1, 1)[0]) semaphoreBusy++; }
+  assert.ok(semaphoreBusy > 50, `the OS ProFile driver was busy for a while (${semaphoreBusy} of 600 samples)`);
+  const opened = lisa.screen();
+  assert.ok(opened.diff(before) > 0.1, 'LisaWrite opened');
+  // The first text line (below the title bar's border): at most the blinking insertion point
+  const lineInk = (sc) => inkIn(sc, 24, 34, 80, 47);
+  assert.ok(lineInk(opened) <= 16, `its first line is empty but for the insertion point (${lineInk(opened)} pixels)`);
+
+  // Typing, with a shifted letter and a shifted digit, then an Apple-key shortcut
+  withKey(KEY.SHIFT, KEY.H); tap(KEY.I); withKey(KEY.SHIFT, KEY[1]); step(3000);
+  const typedInk = lineInk(lisa.screen());
+  assert.ok(typedInk >= 30, `"Hi!" appeared (${typedInk} pixels)`);
+  withKey(KEY.COMMAND, KEY.A); step(3000);
+  const selectedInk = lineInk(lisa.screen());
+  assert.ok(selectedInk >= 4 * typedInk, `Apple-A selected the text (${typedInk} -> ${selectedInk} pixels)`);
+
+  // A full screen, sent over the bus, matches the frame buffer
+  pp.requestScreen(PP.SCREEN_ONCE);
+  for (let t = 0; t < 100 && !pp.screen(); t++) step(100);
+  const sent = pp.screen(), real = lisa.screen();
+  assert.ok(sent, 'a screen arrived');
+  assert.equal(sent.chunks, 64);
+  assert.ok(Buffer.from(sent.bits).equals(Buffer.from(real.bits)), 'the screen the driver sent matches the frame buffer');
+
+  // The driver's counters: no bus errors, it gave way to the OS, and no command held the port long
+  const stats = pp.logs().find((l) => l.startsWith('screen 1:'));
+  const m = /slowest command (\d+) us; port busy (\d+); errors (\d+)/.exec(stats || '');
+  assert.ok(m, `stats line: ${stats}`);
+  assert.equal(+m[3], 0, 'no bus errors');
+  assert.ok(+m[2] > 0, 'the driver waited for the OS ProFile driver');
+  assert.ok(+m[1] < 5000, `slowest ProFile command ${m[1]} us`);
+  const st = pp.stats();
+  assert.equal(st.framesBad + st.chunksBad + st.framesDup, 0);
 });
