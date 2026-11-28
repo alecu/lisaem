@@ -183,6 +183,22 @@
           </div>
         </details>
 
+        <details class="control-section" data-card="remote" id="remoteCard" hidden>
+          <summary>Remote (ProfilePlus)</summary>
+          <div class="section-body">
+            <p class="note">Development build: the hard disk is a ProfilePlus ESProFile. With the ProfilePlus driver
+              installed on the Lisa, this screen is the one the driver sends over the parallel port, and the mouse
+              and keys used on it reach the Lisa through the driver.</p>
+            <canvas id="remoteScreen" class="remote-screen" width="720" height="364" tabindex="0"
+              aria-label="Remote Lisa screen, sent by the ProfilePlus driver. Point at it to control the Lisa; click it to type."></canvas>
+            <div class="row">
+              <button id="btnRemoteShot">Get screen</button>
+              <label class="inline"><input type="checkbox" id="remoteStream" autocomplete="off"> Stream changes</label>
+            </div>
+            <p class="note" id="remoteStatus" role="status"></p>
+          </div>
+        </details>
+
         <details class="control-section" data-card="tools">
           <summary>Tools</summary>
           <div class="section-body">

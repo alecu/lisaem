@@ -120,6 +120,8 @@ async function newMachine() {
   flushMessages();
   if (!ok) { stopped = true; return false; }
   stopped = false;
+  remoteTick = () => {};
+  if (lisa.pp) import('./remote.js').then(({ mountRemotePanel }) => { remoteTick = mountRemotePanel(document, lisa); });
   const s = lisa.screen(); screenW = s.width; screenH = s.height;
   display.setAspect(screenW === SCREEN_W ? $('aspect').value : screenW / screenH); // XL screens have square-ish pixels
   $('hint').classList.add('gone'); $('start').hidden = true;
@@ -191,6 +193,9 @@ function pumpSound() {
   if (pcm.length && speed === 1 && sound.ctx.state === 'running') sound.node.port.postMessage(pcm, [pcm.buffer]);
 }
 
+// Development builds with the ProfilePlus mock: the Remote panel's refresh (site/remote.js).
+let remoteTick = () => {};
+
 function frame(ts) {
   const dt = Math.min(ts - (lastTs || ts), 100);
   lastTs = ts;
@@ -199,6 +204,7 @@ function frame(ts) {
     touchTick(ts);
     drawScreen();
     pumpSound();
+    remoteTick();
   }
   requestAnimationFrame(frame);
 }
@@ -375,6 +381,9 @@ async function saveDisks() {
   try {
     for (const [kind, which, m] of [['profile', 0, profile], ['floppy', 1, floppy]]) {
       if (!m) continue;
+      // The ProfilePlus mock can switch the hard disk to another image (Cameo/Aphid IMAGE:); its bytes
+      // must not be saved under this image's name.
+      if (kind === 'profile' && lisa.pp && lisa.pp.aphidStats().imageSwitches > 0) continue;
       const h = lisa.diskHash(which);
       if (!h || h === baseline[kind]) continue;
       const bytes = kind === 'profile' ? lisa.exportProfile() : lisa.exportFloppy();

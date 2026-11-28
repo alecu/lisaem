@@ -270,3 +270,8 @@ button.tk.arming::after { width: 100%; transition: width var(--long, 400ms) line
   .tkgrid > .tk { height: 50px; } .tkgrid > .tk.large { height: 60px; } .tkgrid > .tk.small { height: 42px; }
   .tkside { grid-template-columns: 186px; grid-auto-rows: 80px; }
 }
+
+/* Remote (ProfilePlus) panel: the screen the driver sent, at the Lisa's 720:500 display aspect */
+.remote-screen { width: 100%; aspect-ratio: 720 / 500; image-rendering: pixelated; border: 1px solid var(--line, #999);
+  background: #fff; cursor: crosshair; touch-action: none; }
+.remote-screen:focus { outline: 2px solid var(--accent, #36c); outline-offset: 1px; }

@@ -355,3 +355,70 @@ test('driver: installed from its floppy under LOS 3.1, it injects pointer, click
   const st = pp.stats();
   assert.equal(st.framesBad + st.chunksBad + st.framesDup, 0);
 });
+
+// ---- the browser's Remote panel: host events become device messages; driver screens come back ----
+
+test('remote: the Remote panel turns host mouse and keys into device messages and shows driver screens', { skip }, async () => {
+  const { RemoteController } = await import('../site/remote.js');
+  const lisa = await Lisa.create();
+  const remote = new RemoteController(lisa.pp);
+  assert.match(remote.status(), /^Waiting for the ProfilePlus driver/);
+
+  remote.enter(100, 50);
+  remote.move(100, 50);                       // no change: nothing sent
+  remote.move(200.4, 80.6);                   // rounded
+  remote.setButton(true);
+  remote.setButton(true);                     // already down
+  assert.equal(remote.key('KeyA', true), true);
+  remote.key('KeyA', true);                   // browser auto-repeat: the Lisa repeats keys itself
+  remote.key('ShiftLeft', true);
+  assert.equal(remote.key('F13', true), false, 'not a Lisa key');
+  let f = lisa.pp.block(PP.BLK_MAILBOX, 0);
+  assert.ok(f[3] & 1, 'ACTIVE while the pointer is over the panel');
+  assert.deepEqual(messages(f), [
+    { type: PP.ENTER, payload: [0, 100, 0, 50] },
+    { type: PP.POINTER_ABS, payload: [0, 200, 0, 81] },
+    { type: PP.BUTTON, payload: [1] },
+    { type: PP.KEY, payload: [KEY.A, 1] },
+    { type: PP.KEY, payload: [KEY.SHIFT, 1] },
+  ]);
+
+  remote.leave();                             // everything held is released, then LEAVE
+  f = lisa.pp.block(PP.BLK_MAILBOX, 1);
+  assert.equal(f[3] & 1, 0, 'not ACTIVE after leaving');
+  assert.deepEqual(messages(f), [
+    { type: PP.KEY, payload: [KEY.A, 0] },
+    { type: PP.KEY, payload: [KEY.SHIFT, 0] },
+    { type: PP.BUTTON, payload: [0] },
+    { type: PP.LEAVE, payload: [] },
+  ]);
+
+  remote.setStreaming(true);
+  remote.requestScreen();
+  f = lisa.pp.block(PP.BLK_MAILBOX, 2);
+  assert.ok(f[3] & 2, 'SCREEN flag while streaming');
+  assert.deepEqual(messages(f), [
+    { type: PP.SCREEN_REQ, payload: [PP.SCREEN_CHANGES, 10] },
+    { type: PP.SCREEN_REQ, payload: [PP.SCREEN_ONCE, 0] },
+  ]);
+
+  // A driver says hello and sends a screen: the panel shows it once.
+  assert.equal(remote.poll(), null);
+  lisa.pp.block(PP.BLK_MAILBOX, 1, lisaFrame(1, [[0x41, [0, 1, 0, 0x03, 0x02, 0xd0, 0x01, 0x6c, 0, 90, 0, 3]],
+    [0x43, [0, 1, 1]]]));
+  const fb = new Uint8Array(32760);
+  for (let i = 0; i < fb.length; i++) fb[i] = i & 1 ? 0xaa : 0x0f;
+  for (let c = 0; c < 64; c++) {
+    const chunk = new Uint8Array(532), valid = Math.min(512, fb.length - c * 512);
+    chunk.set([0x53, 0x43, 0, 1, c >> 8, c & 255, valid >> 8, valid & 255, 0, 90, 0x01, 0x6c]);
+    chunk.set(fb.subarray(c * 512, c * 512 + valid), 20);
+    lisa.pp.block(PP.BLK_SCREEN, c, chunk);
+  }
+  lisa.pp.block(PP.BLK_MAILBOX, 2, lisaFrame(2, [[0x44, [0, 1, 0, 64]]]));
+  const s = remote.poll();
+  assert.ok(s, 'a new screen');
+  assert.ok(Buffer.from(s.bits).equals(Buffer.from(fb)));
+  assert.equal(s.toRGBA().length, 720 * 364 * 4);
+  assert.equal(remote.poll(), null, 'and only once');
+  assert.match(remote.status(), /^Driver 1 connected; \d+ polls, 1 screens received$/);
+});
