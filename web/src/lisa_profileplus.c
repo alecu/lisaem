@@ -30,6 +30,7 @@
 #include <vars.h>
 #include "pp_device.h"
 #include "aphid/pp_aphid.h"
+#include "synergy/pp_synergy.h"
 
 #define PP_BUILTIN_VIA 2      /* the built-in parallel port */
 
@@ -54,6 +55,11 @@ static pp_snap snap;
 static char logbuf[8192];
 static unsigned log_len;
 
+static pp_syn syn;                 /* the Synergy client (lisa.pp.connectSynergy) */
+static int syn_ready;
+static uint8_t syn_tx[16384];      /* bytes for the server, collected until JS sends them */
+static unsigned syn_tx_len;
+
 static pp_aphid aphid;
 static int aphid_ready;
 static int aphid_enabled;          /* an SD card is attached: answer as a Cameo/Aphid */
@@ -75,6 +81,7 @@ static void on_pointer(void *c, uint16_t x, uint16_t y, uint8_t buttons)
     (void)c;
     info.pointer_count++;
     info.px = x; info.py = y; info.buttons = buttons;
+    pp_syn_set_pointer(&syn, x, y);
 }
 
 static void on_screen(void *c, const uint8_t *fb, uint16_t w, uint16_t h, uint16_t rb,
@@ -235,3 +242,52 @@ LISA_API const char *lisa_pp_sd_current(void) { aphid_init_once(); return aphid.
 LISA_API const pp_aphid_stats *lisa_pp_aphid_stats(void) { aphid_init_once(); return &aphid.stats; }
 LISA_API uint32_t lisa_pp_aphid_listed(void) { return aphid_listed; }
 LISA_API int lisa_pp_drive_powered(void) { return (profile_power >> (PP_BUILTIN_VIA - 2)) & 1; }
+
+/* ---- the Synergy client (js/lisa.js connectSynergy: bytes go through a WebSocket relay) ---------- */
+
+static void syn_send(void *c, const uint8_t *data, unsigned len)
+{
+    (void)c;
+    if (syn_tx_len + len > sizeof syn_tx) len = (unsigned)(sizeof syn_tx - syn_tx_len);   /* never happens */
+    memcpy(syn_tx + syn_tx_len, data, len);
+    syn_tx_len += len;
+}
+
+/* A new connection to a Synergy server; `name` is this screen's name in the server's layout. */
+LISA_API void lisa_pp_syn_connect(const char *name, uint32_t now_ms)
+{
+    pp_init_once();
+    if (syn_ready) pp_syn_disconnect(&syn);
+    pp_syn_init(&syn, &ppdev, name, 720, 364, syn_send, 0);
+    pp_syn_set_pointer(&syn, info.px, info.py);
+    syn_ready = 1;
+    syn_tx_len = 0;
+    pp_syn_connect(&syn, now_ms);
+}
+
+/* Bytes from the server; -1 means close the connection. */
+LISA_API int lisa_pp_syn_rx(const uint8_t *data, int len, uint32_t now_ms)
+{
+    if (!syn_ready || len < 0) return -1;
+    syn.now_ms = now_ms;
+    return pp_syn_rx(&syn, data, (unsigned)len);
+}
+
+LISA_API int lisa_pp_syn_tick(uint32_t now_ms) { return syn_ready ? pp_syn_tick(&syn, now_ms) : 0; }
+LISA_API void lisa_pp_syn_disconnect(void) { if (syn_ready) pp_syn_disconnect(&syn); }
+LISA_API int lisa_pp_syn_state(void) { return syn_ready ? syn.state : PP_SYN_CLOSED; }
+LISA_API const char *lisa_pp_syn_error(void) { return syn.error; }
+LISA_API const char *lisa_pp_syn_proto(void) { return syn.proto; }
+LISA_API const pp_syn_stats *lisa_pp_syn_stats(void) { return &syn.stats; }
+
+/* Take up to max bytes waiting for the server. */
+LISA_API int lisa_pp_syn_tx(uint8_t *dst, int max)
+{
+    unsigned n = syn_tx_len;
+    if (max < 0) return 0;
+    if (n > (unsigned)max) n = (unsigned)max;
+    memcpy(dst, syn_tx, n);
+    memmove(syn_tx, syn_tx + n, syn_tx_len - n);
+    syn_tx_len -= n;
+    return (int)n;
+}

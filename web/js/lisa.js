@@ -764,6 +764,54 @@ export class ProfilePlus {
     return text ? text.replace(/\n$/, '').split('\n') : [];
   }
 
+  /**
+   * Connect the device to a Synergy 1.x server (Deskflow, Input Leap, Barrier; TLS off) through a WebSocket
+   * relay such as serve.mjs --synergy host:port (ws://<page host>/synergy). `name` is this screen's name in
+   * the server's layout. The Synergy client itself runs in the core (ProfilePlus core/synergy, the same code
+   * the ESP32 runs); what the server sends while its pointer is on the Lisa reaches the Lisa as ProfilePlus
+   * messages. Returns { close(), state, proto, error, stats(), done } (done resolves when it closes).
+   */
+  connectSynergy(url, { name = 'lisa', WebSocketImpl = globalThis.WebSocket } = {}) {
+    const core = this.core, now = () => Date.now() >>> 0;
+    const ws = new WebSocketImpl(url);
+    ws.binaryType = 'arraybuffer';
+    const flush = () => {
+      const max = 16384, ptr = core._malloc(max);
+      const n = core._lisa_pp_syn_tx(ptr, max);
+      if (n && ws.readyState === 1) ws.send(core.HEAPU8.slice(ptr, ptr + n));
+      core._free(ptr);
+    };
+    let finish;
+    const conn = {
+      done: new Promise((r) => { finish = r; }),
+      closed: false,
+      close: () => ws.close(),
+      /** 'waiting for hello' | 'connected' | 'closed' */
+      get state() { return ['waiting for hello', 'connected', 'closed'][core._lisa_pp_syn_state()] ?? 'closed'; },
+      get proto() { return core.UTF8ToString(core._lisa_pp_syn_proto()); },
+      get error() { return core.UTF8ToString(core._lisa_pp_syn_error()); },
+      stats: () => {
+        const p = core._lisa_pp_syn_stats(), u = (i) => core.HEAPU32[(p >> 2) + i] >>> 0;
+        return { messages: u(0), unknown: u(1), skippedBytes: u(2), keepalives: u(3), enters: u(4), leaves: u(5),
+          moves: u(6), buttons: u(7), keys: u(8), keysUnmapped: u(9) };
+      },
+    };
+    ws.onopen = () => core.ccall('lisa_pp_syn_connect', null, ['string', 'number'], [name, now()]);
+    ws.onmessage = (e) => {
+      const bytes = new Uint8Array(e.data), ptr = core._malloc(bytes.length || 1);
+      core.HEAPU8.set(bytes, ptr);
+      const r = core._lisa_pp_syn_rx(ptr, bytes.length, now());
+      core._free(ptr);
+      flush();
+      if (r < 0) ws.close();
+    };
+    const timer = setInterval(() => { if (core._lisa_pp_syn_tick(now()) < 0) ws.close(); flush(); }, 1000);
+    timer.unref?.();
+    ws.onerror = () => {};
+    ws.onclose = () => { clearInterval(timer); core._lisa_pp_syn_disconnect(); conn.closed = true; finish(); };
+    return conn;
+  }
+
   /** Test hook: a magic-block read (write = false) or write as if the Lisa sent it, bypassing the bus.
    *  Returns the 532 bytes (read) or true, or null if the block isn't a magic block. */
   block(block, param = 0, data = null) {

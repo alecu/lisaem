@@ -12,5 +12,14 @@
  "_lisa_pp_sd_current",
  "_lisa_pp_aphid_stats",
  "_lisa_pp_aphid_listed",
- "_lisa_pp_drive_powered"
+ "_lisa_pp_drive_powered",
+ "_lisa_pp_syn_connect",
+ "_lisa_pp_syn_rx",
+ "_lisa_pp_syn_tick",
+ "_lisa_pp_syn_disconnect",
+ "_lisa_pp_syn_state",
+ "_lisa_pp_syn_error",
+ "_lisa_pp_syn_proto",
+ "_lisa_pp_syn_stats",
+ "_lisa_pp_syn_tx"
 ]
