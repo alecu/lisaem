@@ -12,6 +12,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createServer as netServer, connect as netConnect } from 'node:net';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Lisa, PP, KEY } from '../js/lisa.js';
 
 const probe = await Lisa.create();
@@ -421,4 +424,126 @@ test('remote: the Remote panel turns host mouse and keys into device messages an
   assert.equal(s.toRGBA().length, 720 * 364 * 4);
   assert.equal(remote.poll(), null, 'and only once');
   assert.match(remote.status(), /^Driver 1 connected; \d+ polls, 1 screens received$/);
+});
+
+// ---- Synergy: a scripted server, through serve.mjs's WebSocket relay, to the client in the core ----
+
+const freePort = () => new Promise((res) => { const s = netServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+
+async function startServe(args) {
+  const port = await freePort();
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../serve.mjs', import.meta.url)), '--port', String(port), '--no-rom-fetch', ...args],
+    { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise((res, rej) => {
+    child.stdout.on('data', (d) => { if (String(d).includes('LisaEm web UI')) res(); });
+    child.on('exit', (c) => rej(new Error(`serve.mjs exited (${c})`)));
+  });
+  return { port, stop: () => new Promise((r) => { child.on('exit', r); child.kill(); }) };
+}
+
+/** Send a raw WebSocket upgrade and return the HTTP status code. */
+function upgradeStatus(port, headers = {}) {
+  return new Promise((res) => {
+    const sock = netConnect(port, '127.0.0.1', () => {
+      sock.write(['GET /synergy HTTP/1.1', `Host: 127.0.0.1:${port}`, 'Upgrade: websocket', 'Connection: Upgrade',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13',
+        ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`), '', ''].join('\r\n'));
+    });
+    sock.once('data', (d) => { res(+String(d).split(' ')[1]); sock.destroy(); });
+  });
+}
+
+// A Synergy server that runs a script: each step sends messages, then waits for the client's reply.
+function fakeSynergy(steps) {
+  const got = [];
+  let resolveDone;
+  const done = new Promise((r) => { resolveDone = r; });
+  const msg = (code, ...fields) => {     // fields: [bytes, value]
+    const body = [...Buffer.from(code, 'latin1')];
+    for (const [n, v] of fields) for (let i = n - 1; i >= 0; i--) body.push((v >>> (8 * i)) & 255);
+    const out = Buffer.alloc(4 + body.length);
+    out.writeUInt32BE(body.length);
+    Buffer.from(body).copy(out, 4);
+    return out;
+  };
+  const srv = netServer((sock) => {
+    let buf = Buffer.alloc(0), step = 0;
+    const next = () => { if (step < steps.length) sock.write(Buffer.concat(steps[step].send(msg))); };
+    sock.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+        const body = buf.subarray(4, 4 + buf.readUInt32BE(0));
+        buf = buf.subarray(4 + body.length);
+        got.push(Buffer.from(body));
+        if (step < steps.length && steps[step].until(body)) { step++; next(); if (step === steps.length) resolveDone(); }
+      }
+    });
+    next();
+  });
+  return new Promise((res) => srv.listen(0, '127.0.0.1', () => res({ port: srv.address().port, got, done, close: () => srv.close() })));
+}
+
+test('synergy: a server reaches the Lisa through the relay and the Synergy client in the core', { skip }, async () => {
+  const S = (s) => Buffer.from(s, 'latin1');
+  const server = await fakeSynergy([
+    { send: (m) => [Buffer.concat([Buffer.from([0, 0, 0, 11]), S('Synergy'), Buffer.from([0, 1, 0, 6])])],
+      until: (b) => b.subarray(0, 7).toString('latin1') === 'Synergy' },
+    { send: (m) => [m('QINF')], until: (b) => b.subarray(0, 4).toString() === 'DINF' },
+    { send: (m) => [m('CIAK'), m('CROP'), m('DSOP', [4, 0]), m('CINN', [2, 100], [2, 50], [4, 1], [2, 0]),
+        m('DMMV', [2, 360], [2, 180]),
+        m('DKDN', [2, 0xefe1], [2, 0], [2, 50]), m('DKDN', [2, 0x48], [2, 1], [2, 10]),
+        m('DKUP', [2, 0x48], [2, 1], [2, 10]), m('DKUP', [2, 0xefe1], [2, 0], [2, 50]),
+        m('DKDN', [2, 0x21], [2, 0], [2, 11]), m('DKUP', [2, 0x21], [2, 0], [2, 11]),
+        m('DMDN', [1, 1]), m('DMUP', [1, 1]), m('CALV')],
+      until: (b) => b.subarray(0, 4).toString() === 'CALV' },
+    { send: (m) => [m('COUT'), m('CALV')], until: (b) => b.subarray(0, 4).toString() === 'CALV' },
+  ]);
+  const serve = await startServe(['--synergy', `127.0.0.1:${server.port}`]);
+  const off = await startServe([]);
+  try {
+    assert.equal(await upgradeStatus(serve.port, { Origin: 'http://evil.example' }), 403, 'foreign pages cannot use the relay');
+    assert.equal(await upgradeStatus(off.port), 404, 'no relay without --synergy');
+
+    const lisa = await Lisa.create();
+    const conn = lisa.pp.connectSynergy(`ws://127.0.0.1:${serve.port}/synergy`, { name: 'lisa-test' });
+    await Promise.race([server.done, new Promise((_, rej) => setTimeout(() => rej(new Error('server script stalled')), 10000))]);
+    assert.equal(conn.state, 'connected');
+    assert.equal(conn.proto, 'Synergy');
+
+    // what the server saw: our hello, DINF for a 720x364 screen, and the keepalive replies
+    const hello = server.got[0];
+    assert.equal(hello.subarray(0, 7).toString('latin1'), 'Synergy');
+    assert.equal(hello.readUInt32BE(11), 9);
+    assert.equal(hello.subarray(15).toString(), 'lisa-test');
+    const dinf = server.got[1];
+    assert.deepEqual([dinf.readUInt16BE(8), dinf.readUInt16BE(10)], [720, 364]);
+    assert.equal(conn.stats().keepalives, 2);
+
+    // what reaches the Lisa: everything the device queued, in order
+    const all = [];
+    for (let ack = 0; ;) {                    // a new session, then frame after frame until nothing is new
+      const f = lisa.pp.block(PP.BLK_MAILBOX, ack);
+      if (ack && u16(f, 4) === ack) break;
+      all.push(...messages(f));
+      ack = u16(f, 4);
+    }
+    assert.deepEqual(all, [
+      { type: PP.ENTER, payload: [0, 100, 0, 50] },
+      { type: PP.POINTER_ABS, payload: [1, 104, 0, 180] },
+      { type: PP.KEY, payload: [KEY.SHIFT, 1] }, { type: PP.KEY, payload: [KEY.H, 1] },
+      { type: PP.KEY, payload: [KEY.H, 0] }, { type: PP.KEY, payload: [KEY.SHIFT, 0] },
+      // '!' with no Shift held on the host side: the client adds Shift for the Lisa
+      { type: PP.KEY, payload: [KEY.SHIFT, 1] }, { type: PP.KEY, payload: [KEY[1], 1] },
+      { type: PP.KEY, payload: [KEY[1], 0] }, { type: PP.KEY, payload: [KEY.SHIFT, 0] },
+      { type: PP.BUTTON, payload: [1] }, { type: PP.BUTTON, payload: [0] },
+      { type: PP.LEAVE, payload: [] },
+    ]);
+    conn.close();
+    await conn.done;
+    assert.equal(conn.state, 'closed');
+  } finally {
+    server.close();
+    await serve.stop();
+    await off.stop();
+  }
 });
