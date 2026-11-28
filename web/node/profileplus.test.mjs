@@ -611,7 +611,7 @@ test('serial: the driver on Serial B talks to the host bridge, which runs Synerg
   // the bridge's answer.
   let bridge = null, ends = 0, requests = 0, chunk = 0, droppedEnds = 0;
   const fromBridge = [];
-  const trace = process.env.PP_TRACE ? (dir, b) => console.error(chunk, dir, Buffer.from(b).toString('hex')) : () => {};
+  const trace = process.env.PP_TRACE ? (dir, b) => console.error(chunk, lisa.time.toFixed(1), dir, Buffer.from(b).toString('hex')) : () => {};
   const relay = async () => {
     const out = lisa.serialRead('b');
     chunk++;
@@ -631,9 +631,20 @@ test('serial: the driver on Serial B talks to the host bridge, which runs Synerg
   };
   const step = async (ms) => { for (let t = 0; t < ms; t += 5) { lisa.run(5); await relay(); } };
   const status = async () => (await fetch(web + '/status')).json();
-  const menu = async (y) => {     // the tool's File/Print menu, with the host's mouse
-    lisa.mouseTo(100, 7); lisa.mouseDown(100, 7); await step(400);
-    lisa.mouseTo(110, y); await step(400);
+  // The host's mouse, moved while the line is relayed: lisa.mouseTo() would run the Lisa by itself
+  // and leave the driver's requests unanswered meanwhile
+  const mouseTo = async (x, y) => {
+    lisa.mouseMove(x, y);
+    for (let t = 0; t < 120; t++) {
+      const p = lisa.pointer();
+      if (Math.abs(p.x - x) <= 3 && Math.abs(p.y - y) <= 3) return;
+      await step(50);
+    }
+    assert.fail(`the pointer did not reach ${x},${y}`);
+  };
+  const menu = async (y) => {     // the tool's File/Print menu
+    await mouseTo(100, 7); lisa.mouseDown(100, 7); await step(400);
+    await mouseTo(110, y); await step(400);
     lisa.mouseUp(110, y); await step(1000);
   };
 
@@ -687,10 +698,8 @@ test('serial: the driver on Serial B talks to the host bridge, which runs Synerg
     assert.equal(pbm.subarray(0, head.length).toString('latin1'), head);
     assert.ok(pbm.subarray(head.length).equals(Buffer.from(lisa.screen().bits)), 'the screen sent over Serial B matches the frame buffer');
 
-    // The driver's own count. Every error was a timeout, and no reply was damaged. Each probe sent
-    // while no bridge was attached timed out. Once the bridge runs, at most one more: inside the
-    // driver's alarm LOS's MICROTIMER steps back and forth, and a wait can end early; its answer
-    // then arrives late and is skipped by its echo (PROTOCOL.md section 6).
+    // The driver's own count: the only errors are the timeouts of the probes nobody answered before
+    // the bridge came, no reply was damaged, and none came late
     await step(1000);
     const stats = (await (await fetch(web + '/log')).text()).split('\n').find((l) => l.startsWith('screen 1:'));
     const m = /errors (\d+); timeouts (\d+); bad replies (\d+); late replies (\d+)/.exec(stats || '');
@@ -699,8 +708,8 @@ test('serial: the driver on Serial B talks to the host bridge, which runs Synerg
     assert.ok(dropped >= 3, `probes went unanswered before the bridge came (${dropped})`);
     assert.equal(errors, timeouts, `every error was a timeout (${stats})`);
     assert.equal(bad, 0, `no damaged replies (${stats})`);
-    assert.ok(timeouts >= dropped && timeouts <= dropped + 1, `${timeouts} timeouts for ${dropped} unanswered probes (${stats})`);
-    assert.ok(late <= timeouts - dropped, `late replies only after an early timeout (${stats})`);
+    assert.equal(timeouts, dropped, `a timeout for each unanswered probe and no other (${stats})`);
+    assert.equal(late, 0, `no late replies (${stats})`);
     st = await status();
     assert.equal(st.serial.bad_crc + st.serial.bad_frames + st.serial.overflows, 0, 'the bridge saw only good frames');
     assert.ok(requests > 50, `${requests} requests went over the line`);
