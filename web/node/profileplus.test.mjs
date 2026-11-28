@@ -290,12 +290,12 @@ test('driver: installed from its floppy under LOS 3.1, it injects pointer, click
   lisa.run(70000);
   await lisa.waitForStable({ timeout: 60000 });
 
-  // Install: open the floppy, tear off a ProfilePlus document, open it (host clicks set the scene).
+  // Install: open the floppy, then the ProfilePlus tool itself (host clicks set the scene). Like the
+  // Clock, it is a tool without stationery: no paper to tear off, its icon opens its window.
   assert.ok(lisa.insertFloppy(readFileSync(ppDiskPath), 'profileplus.dc42'));
   lisa.run(15000);
   lisa.doubleClick(62, 338); lisa.run(15000);
-  lisa.doubleClick(70, 58); lisa.run(15000);
-  lisa.doubleClick(36, 55);
+  lisa.doubleClick(68, 58);
   for (let t = 0; t < 60 && !pp.info().helloCount; t++) lisa.run(1000);
   const info = pp.info();
   assert.equal(info.helloCount, 1, 'the driver opened a session and said HELLO');
@@ -321,7 +321,14 @@ test('driver: installed from its floppy under LOS 3.1, it injects pointer, click
   pp.pointer(100, 7); step(); pp.button(true); step(400);
   pp.pointer(110, 38); step(400);
   pp.button(false); step(8000);
-  assert.ok(lisa.screen().diff(before) > 0.05, 'the tool was set aside');
+  // Set aside, the tool's window closes and the tool sits on the desktop as an icon, like the Clock
+  const statusInk = (sc) => inkIn(sc, 38, 112, 500, 128);       // the window's status line
+  const iconInk = (sc) => inkIn(sc, 645, 282, 672, 306);         // the set-aside tool's icon (desktop grey before)
+  const asideScreen = lisa.screen();
+  assert.ok(statusInk(before) > 100, `the tool's window showed its status (${statusInk(before)} pixels)`);
+  assert.ok(statusInk(asideScreen) < 10, `the tool's window is gone (${statusInk(asideScreen)} pixels where its status was)`);
+  assert.ok(iconInk(asideScreen) - iconInk(before) > 200,
+    `the tool is an icon on the desktop (${iconInk(before)} -> ${iconInk(asideScreen)} dark pixels)`);
 
   // Bring the ProFile window forward, tear off a LisaWrite document and open it. LisaWrite loads
   // from the ProFile while the driver keeps polling: the driver has to share the port.
@@ -603,8 +610,7 @@ test('serial: the driver on Serial B talks to the host bridge, which runs Synerg
   assert.ok(lisa.insertFloppy(readFileSync(ppDiskPath), 'profileplus.dc42'));
   lisa.run(15000);
   lisa.doubleClick(62, 338); lisa.run(15000);
-  lisa.doubleClick(70, 58); lisa.run(15000);
-  lisa.doubleClick(36, 55); lisa.run(15000);
+  lisa.doubleClick(68, 58); lisa.run(15000);
 
   // Relay the serial line to the bridge, once there is one. The driver busy-waits for each reply
   // in emulated time, so once a whole request has gone out, the emulator waits (in real time) for
@@ -651,7 +657,7 @@ test('serial: the driver on Serial B talks to the host bridge, which runs Synerg
   // File/Print > Use Serial B, with nothing on the line yet: the driver must time out and the
   // Lisa carry on (the tool's status line keeps changing as the driver's poll count grows)
   await menu(67);
-  const line = () => lisa.screen().bits.slice(90 * 100, 90 * 160);     // the tool's status line (y = 141)
+  const line = () => lisa.screen().bits.slice(90 * 100, 90 * 170);     // the tool's status line (y = 148)
   const before = Buffer.from(line());
   await step(5000);
   assert.ok(!Buffer.from(line()).equals(before), 'the Lisa runs on while the driver gets no answer');
