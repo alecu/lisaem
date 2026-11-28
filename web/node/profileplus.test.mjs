@@ -1,7 +1,12 @@
 // Tests for the ProfilePlus mock ESProFile (development builds: `make PROFILEPLUS=<ProfilePlus/core>`).
-// Skipped on a plain build. The boot test also needs a Lisa Office System 3.1 ProFile image:
+// Skipped on a plain build. Some tests need media that is not shipped:
 //
-//   LISA_TEST_PROFILE="/path/Lisa Office System 3.1.image" node --test node/profileplus.test.mjs
+//   LISA_TEST_PROFILE  a Lisa Office System 3.1 ProFile image
+//   LISA_TEST_ROM      a boot ROM (16 KB image, or "lo,hi" pair)
+//   LISA_TEST_PROBE    ProfilePlus's bus probe floppy (ProfilePlus/build/probe/probe.dc42)
+//
+//   LISA_TEST_PROFILE="/path/LOS 3.1.image" LISA_TEST_ROM=/path/rom LISA_TEST_PROBE=/path/probe.dc42 \
+//     node --test node/profileplus.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,6 +16,13 @@ const probe = await Lisa.create();
 const skip = probe.pp ? false : 'plain build (make PROFILEPLUS=... to include the mock)';
 const profilePath = process.env.LISA_TEST_PROFILE;
 const skipBoot = skip || (profilePath ? false : 'set LISA_TEST_PROFILE to an LOS 3.1 ProFile image');
+const probePath = process.env.LISA_TEST_PROBE, romPath = process.env.LISA_TEST_ROM;
+const skipProbe = skipBoot || (probePath && romPath ? false : 'set LISA_TEST_PROBE and LISA_TEST_ROM');
+
+function loadRom() {
+  const parts = romPath.split(',');
+  return parts.length === 2 ? { lo: readFileSync(parts[0]), hi: readFileSync(parts[1]) } : readFileSync(romPath);
+}
 
 const u16 = (b, o) => (b[o] << 8) | b[o + 1];
 const ascii = (b, o, n) => String.fromCharCode(...b.subarray(o, o + n));
@@ -124,4 +136,73 @@ test('LOS 3.1 still boots from a ProFile on the hooked build', { skip: skipBoot 
   const st = lisa.pp.stats();
   assert.equal(st.capsReads + st.mailboxReads + st.framesRx, 0, 'LOS itself never touches the ProfilePlus blocks');
   if (process.env.LISA_TEST_SHOT) (await import('node:fs')).writeFileSync(process.env.LISA_TEST_SHOT, s.toPNG());
+});
+
+// ---- bus level: a bare-metal program on the Lisa talks to the mock over the emulated parallel port ----
+
+// The probe's results block at $804 (ProfilePlus lisa/probe/probe.s).
+function probeResults(lisa) {
+  const r = lisa.readMemory(0x804, 46, 1);
+  return {
+    magic: ascii(r, 0, 4), step: u16(r, 4), err: r[6], caps: ascii(r, 8, 16),
+    event: { type: r[24], len: r[25], payload: [...r.subarray(26, 26 + Math.min(r[25], 6))] },
+    eventSeq: u16(r, 32), ack: u16(r, 34), polls: (r[36] << 24 | r[37] << 16 | r[38] << 8 | r[39]) >>> 0,
+    status: [...r.subarray(40, 44)], tries: u16(r, 44),
+  };
+}
+
+function runUntil(lisa, what, pred, ms) {
+  for (let t = 0; t < ms; t += 100) {
+    lisa.run(100);
+    const r = probeResults(lisa);
+    if (r.magic === 'PPRB' && r.step & 0x8000)
+      assert.fail(`probe failed at step ${r.step & 0x7fff} with lisa_io error ${r.err}, status ${r.status} (waiting for ${what})`);
+    if (pred(r)) return r;
+  }
+  assert.fail(`timed out waiting for ${what}: ${JSON.stringify(probeResults(lisa))}`);
+}
+
+test('bus: the bare-metal probe talks to the mock over the parallel port', { skip: skipProbe }, async () => {
+  const lisa = await Lisa.create();
+  assert.ok(lisa.insertFloppy(readFileSync(probePath), 'probe.dc42'));
+  lisa.loadROM(loadRom());
+  lisa.powerOn({ boot: 'floppy' });
+  runUntil(lisa, 'the probe to start', (r) => r.magic === 'PPRB' && r.step >= 1, 15000);
+
+  // With a ProFile attached at power-on the ROM boots it instead of the floppy, so the drive is attached
+  // once the probe runs; the probe retries its first read until a drive answers.
+  assert.ok(lisa.mountProfile(readFileSync(profilePath), 'los31.image'));
+
+  let r = runUntil(lisa, 'the capability block and a new session', (x) => x.step >= 3, 60000);
+  assert.equal(r.caps, 'ProfilePlus 0001', 'capability signature read over the bus');
+  assert.equal(lisa.pp.stats().capsReads, 1);
+  assert.ok(lisa.pp.stats().mailboxReads >= 1, 'new-session read');
+
+  // a key event posted on the host side reaches the Lisa
+  lisa.run(300);
+  assert.equal(probeResults(lisa).step, 3, 'still waiting while nothing is queued');
+  assert.ok(lisa.pp.key(0x4e, true));
+  r = runUntil(lisa, 'the event', (x) => x.step >= 4, 5000);
+  assert.deepEqual(r.event, { type: PP.KEY, len: 2, payload: [0x4e, 1] });
+  assert.equal(r.eventSeq, 2, 'the event came in frame 2 (frame 1 opened the session)');
+  assert.ok(r.polls >= 1);
+
+  // HELLO, LOG, and the whole screen
+  r = runUntil(lisa, 'HELLO, LOG and the screen', (x) => x.step >= 7, 60000);
+  const info = lisa.pp.info();
+  assert.equal(info.helloCount, 1);
+  assert.deepEqual([info.drvVer, info.osId, info.width, info.height, info.rowbytes], [1, 0, 720, 364, 90]);
+  assert.deepEqual(lisa.pp.logs(), ['probe: hello from bare metal']);
+  const st = lisa.pp.stats();
+  assert.equal(st.chunksRx, 64);
+  assert.equal(st.chunksBad + st.framesBad + st.framesDup, 0);
+  assert.equal(st.screens, 1);
+  assert.equal(r.ack, 3, 'the device acknowledged all three of the probe frames');
+
+  const sent = lisa.pp.screen(), real = lisa.screen();
+  assert.ok(sent, 'a screen arrived');
+  assert.equal(sent.frame, 1);
+  assert.equal(sent.chunks, 64);
+  assert.ok(real.inkCount() > 1000, 'the probe drew its pattern');
+  assert.ok(Buffer.from(sent.bits).equals(Buffer.from(real.bits)), 'the screen sent over the bus matches the frame buffer bit for bit');
 });
