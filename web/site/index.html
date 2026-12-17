@@ -68,8 +68,12 @@
         <div class="row power-row">
           <button class="primary big" id="btnPower" disabled>Power on</button>
           <button id="btnPause" disabled>Pause</button>
-          <label class="inline"><input type="checkbox" id="sound" autocomplete="off" checked> Sound</label>
+          <div class="power-checks">
+            <label class="inline"><input type="checkbox" id="sound" autocomplete="off" checked> Sound</label>
+            <label class="inline only-fine"><input type="checkbox" id="captureMouse" autocomplete="off" checked> Capture mouse</label>
+          </div>
         </div>
+        <p class="note only-fine" id="captureNote">Click the screen to lock the pointer; <kbd>Esc</kbd> releases it.</p>
 
         <section class="disks" aria-labelledby="disksHeading">
           <h3 id="disksHeading">Disks</h3>
@@ -171,11 +175,9 @@
               </div>
             </details>
             <details class="sub" data-card="input">
-              <summary>Mouse and keyboard</summary>
+              <summary>Keyboard</summary>
               <div class="sub-body">
-                <label class="inline only-fine"><input type="checkbox" id="captureMouse" autocomplete="off"> Capture mouse</label>
-                <p class="note only-fine" id="captureNote" hidden>Click the screen to lock the pointer; <kbd>Esc</kbd> releases it.</p>
-                <label class="inline check-row"><input type="checkbox" id="showKeys" autocomplete="off"> Show on-screen keys</label>
+                <label class="inline"><input type="checkbox" id="showKeys" autocomplete="off"> Show on-screen keys</label>
                 <label class="field-label">Key layout <select id="kbTemplate"><option value="">Standard Lisa keys</option></select></label>
                 <p class="note">Game layouts are used on touch screens. A new floppy selects its matching layout automatically.</p>
               </div>

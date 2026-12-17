@@ -172,7 +172,8 @@ used instead of the original the next time you load the same disk (matched by na
 
 ### The controls panel
 
-- **Essentials**: *Power on* (or *Restart*), Pause and Sound stay visible above the disks.
+- **Essentials**: *Power on* (or *Restart*), Pause, Sound and *Capture mouse* (not on touch screens)
+  stay visible above the disks.
 - **Disks**: the *Available images* picker stays visible for bundled or media-folder images, with an
   empty message when none are supplied. Insert fills the appropriate *Floppy* or *Hard disk* slot;
   each slot also has *Open file…* and Eject. A *Boot from* selector appears when there are multiple
@@ -180,7 +181,7 @@ used instead of the original the next time you load the same disk (matched by na
   screen to sort them (ROM / hard disk / floppy, by name and size) and power on.
 - **Session**: save the machine, resume the saved state, or take a screenshot.
 - **Settings**: display preset and speed, with collapsible *Display adjustments*, *Boot ROM*, and
-  *Mouse and keyboard* groups. On-screen keys can be shown or hidden here; they start enabled on
+  *Keyboard* groups. On-screen keys can be shown or hidden here; they start enabled on
   touch devices. Soft CRT is the default, with curvature 0.02. Named presets use the current preset
   values on reload; custom settings and the independent Edge choice are preserved.
 - **Tools**: disk downloads and persistence, reverting disk changes, and pasting text. Diagnostics
@@ -279,7 +280,7 @@ browser click) works. Without that the core fires the press mid-path, or the OS 
 Monitor, MacWorks, Xenix, UniPlus, Lisa Test).
 
 The page's mouse is absolute: it moves the guest's pointer to where yours is, which suits an OS that tracks its own pointer (and
-any program that keeps the ROM's pointer globals up to date, as The Sentinel does). **Capture mouse** in Controls is the relative
+any program that keeps the ROM's pointer globals up to date, as The Sentinel does). **Capture mouse** in Controls, on by default, is the relative
 alternative, for a game that reads the COPS mouse itself: a click locks the pointer and the page sends relative motion
 (`mouseDelta`) and the COPS button (`key(0x06)`), as a real mouse would. Esc lets go.
 

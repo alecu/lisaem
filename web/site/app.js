@@ -677,7 +677,7 @@ const copsButton = (down) => { if (down !== copsDown && lisa) { copsDown = down;
 let rest = { x: 0, y: 0 };    // motion smaller than a Lisa pixel, carried to the next event
 const capturing = () => $('captureMouse').checked && !coarse.matches;
 document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; rest = { x: 0, y: 0 }; if (!locked) copsButton(false); });
-$('captureMouse').checked = store.get('captureMouse', false);
+$('captureMouse').checked = store.get('captureMouse', true);
 $('captureNote').hidden = !$('captureMouse').checked;
 $('captureMouse').addEventListener('change', (e) => {
   store.set('captureMouse', e.target.checked);
